@@ -385,14 +385,24 @@ function entryClaims(cfg, p) {
   const o = outcome(cfg, p);
   return { claims: o.claims, entries: o.entries };
 }
-const moves = (p) => [...p.burn.map((x) => ({ key: x.key, dest: DEST.burn, qty: x.qty })), ...p.vault.map((x) => ({ key: x.key, dest: DEST.vault, qty: x.qty }))];
+const moves = (p) => [...p.burn.map((x) => ({ key: x.key, dest: DEST.burn, qty: x.qty - (x.pending || 0) })), ...p.vault.map((x) => ({ key: x.key, dest: DEST.vault, qty: x.qty - (x.pending || 0) }))].filter((m) => m.qty > 0);
+function splitPending(p, onChain) {
+  const left = new Map(onChain);
+  for (const r of ["burn", "vault"]) for (const x of p[r]) {
+    const now = Math.min(x.qty, Math.max(0, left.get(x.key) || 0));
+    left.set(x.key, (left.get(x.key) || 0) - now);
+    if (x.qty - now > 0) x.pending = x.qty - now;
+    else delete x.pending;
+  }
+  return p;
+}
 function confirmedClaims(cfg, p, sent) {
   const arrived = {};
   const pa = __spreadProps(__spreadValues({}, p), { burn: [], vault: [] });
   for (const r of ["burn", "vault"]) for (const x of p[r]) {
-    const k = `${x.key}>${DEST[r]}`, s = Math.min(x.qty, (sent[k] || {}).sent || 0);
+    const k = `${x.key}>${DEST[r]}`, pend = x.pending || 0, s = Math.min(x.qty - pend, (sent[k] || {}).sent || 0);
     arrived[k] = s;
-    if (s > 0) pa[r].push({ key: x.key, qty: s });
+    if (s + pend > 0) pa[r].push({ key: x.key, qty: s + pend });
   }
   const all = outcome(cfg, p), now = outcomeLenient(cfg, pa);
   return { arrived, claims: now.claims, entries: now.entries, pending: all.claims - now.claims, pendingEntries: all.entries - now.entries };
@@ -411,11 +421,16 @@ function outcomeLenient(cfg, p) {
   }
   return res;
 }
+function pendingNote(p, l) {
+  if (l.role !== "burn" && l.role !== "vault") return "";
+  const pend = p[l.role].filter((x) => l.keys.includes(x.key)).reduce((a, x) => a + (x.pending || 0), 0);
+  return pend ? ` (${l.in - pend} sent now, ${pend} pending mint: committed, sent once minted)` : "";
+}
 function entryMessage(cfg, wallet, p, names, issuedAt) {
   const nm = (k) => names[k] || k;
   const o = outcome(cfg, p);
   const verb = { hold: "claimed by holding", cite: "cited", burn: "to burn at 333burn", vault: "to 3vault" };
-  const lines = o.lines.map((l) => l.role === "pay" ? `  commits to pay ${l.amount} ${cfg.pay.currency} for ${l.in} edition${l.in !== 1 ? "s" : ""} (${l.rule}), paid off chain \u2192 ${l.out} ${l.unit}` : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}${l.role === "cite" ? "" : " x" + l.in} [${l.rule}] \u2192 ${l.out} ${l.unit}`);
+  const lines = o.lines.map((l) => l.role === "pay" ? `  commits to pay ${l.amount} ${cfg.pay.currency} for ${l.in} edition${l.in !== 1 ? "s" : ""} (${l.rule}), paid off chain \u2192 ${l.out} ${l.unit}` : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}${l.role === "cite" ? "" : " x" + l.in}${pendingNote(p, l)} [${l.rule}] \u2192 ${l.out} ${l.unit}`);
   return `thr33som3s 3v3nt: ${cfg.name}
 entry: final, one per collector
 

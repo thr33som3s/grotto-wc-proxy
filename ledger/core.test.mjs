@@ -50,3 +50,14 @@ test("dueSnapshots: a minute after its time, once both chains are recorded past 
   assert.deepEqual(dueSnapshots([{ tab: "snapshot-e", at: "2026-11-13T16:59:10Z" }], now, chains).map((r) => r.tab), []);   // ethereum only through 16:59:00
   assert.deepEqual(dueSnapshots(reqs, now, { ethereum: "2026-11-13T16:20:00Z" }).map((r) => r.tab), []);
 });
+import { snapshotRows } from "./core.mjs";
+test("snapshotRows: on chain at that second, plus what was still pending to each wallet then", () => {
+  const C = "0x" + "c".repeat(40);
+  const tr = (type, from, to, amt, time, id = "13036") => ["ethereum", "univ3rs3", U, id, from, to, String(amt), type, 1, time, "0x", "e"];
+  const pend = [["univ3rs3", "13036", A, "5", "", "", "f13", "2026-11-14T22:40:00Z"], ["univ3rs3", "13036", Bw, "2", "", "", "f13", "2026-11-14T22:40:00Z"],
+    ["univ3rs3", "13036", C, "4", "", "", "later", "2026-12-01T00:00:00Z"]];
+  const rows = [tr("mint", ZERO, A, 3, "2026-11-29T10:00:00Z"), tr("mint", ZERO, Bw, 2, "2026-11-29T12:00:00Z"), tr("mint", ZERO, A, 9, "2026-11-28T00:00:00Z", "93009")];
+  assert.deepEqual(snapshotRows(rows, pend, "2026-11-29T11:00:00Z"), [["univ3rs3", "13036", A, "5"], ["univ3rs3", "13036", Bw, "2"], ["univ3rs3", "93009", A, "9"]],
+    "A: 3 minted + 2 still pending; B: 2 still pending (its mint comes after); C's row starts later");
+  assert.deepEqual(snapshotRows(rows, pend, "2026-11-29T13:00:00Z").filter((r) => r[1] === "13036"), [["univ3rs3", "13036", A, "5"], ["univ3rs3", "13036", Bw, "2"]], "after both mints: all on chain, same totals");
+});

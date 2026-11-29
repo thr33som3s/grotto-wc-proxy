@@ -113,3 +113,19 @@ export function dueSnapshots(requests, now, chainsDoneThrough) {
   return requests.filter((r) => r.tab && SNAPSHOT_TAB_RE.test(r.tab) && r.status !== "taken" && Date.parse(r.at) + SNAPSHOT_SETTLE_MS <= now
     && Object.values(chainsDoneThrough).every((t) => Date.parse(t) >= Date.parse(r.at)));
 }
+
+// Holdings for a 3v3nt snapshot: on chain as of `atIso`, plus editions still pending to each wallet at that second
+// (owed minus mints to them up to then). Pending editions count as held, as thr33s set it.
+export function snapshotRows(transferRows, pendingRows, atIso) {
+  const at = Date.parse(atIso);
+  const chain = holdingsAt(transferRows, atIso);
+  const upTo = transferRows.filter((r) => r[9] && Date.parse(r[9]) <= at);
+  const sum = new Map(chain.map((r) => [`${r[0]}|${r[1]}|${r[2]}`, Number(r[3])]));
+  for (const p of pendingProgress((pendingRows || []).filter((r) => r[0] && r[1] && r[2] && (!r[7] || Date.parse(r[7]) <= at)), upTo)) {
+    if (p[5] <= 0) continue;
+    const k = `${p[0]}|${p[1]}|${p[2]}`;
+    sum.set(k, (sum.get(k) || 0) + p[5]);
+  }
+  return [...sum].map(([k, n]) => { const [c, i, w] = k.split("|"); return [c, i, w, String(n)]; })
+    .sort((a, b) => (a[0] + a[1] + a[2] < b[0] + b[1] + b[2] ? -1 : 1));
+}

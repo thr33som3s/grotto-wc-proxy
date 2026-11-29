@@ -3,7 +3,7 @@
 // Later runs: check both chains for events since the last processed block. Nothing new -> exit.
 // Something new -> write it, rebuild holdings and supply, then keep checking every minute
 // until 15 minutes pass with no further changes.
-import { CONTRACTS, CHAINS, TRANSFER_HEADER, HOLDINGS_HEADER, SUPPLY_HEADER, rowsFromTransfer, derive, pendingProgress, PENDING_HEADER, holdingsAt, dueSnapshots, SNAPSHOT_HEADER } from "./core.mjs";
+import { CONTRACTS, CHAINS, TRANSFER_HEADER, HOLDINGS_HEADER, SUPPLY_HEADER, rowsFromTransfer, derive, pendingProgress, PENDING_HEADER, holdingsAt, dueSnapshots, SNAPSHOT_HEADER, snapshotRows } from "./core.mjs";
 
 const SHEET = process.env.LEDGER_SHEET_ID;
 const ALCHEMY = process.env.ALCHEMY_API_KEY;
@@ -149,7 +149,7 @@ async function takeSnapshots(state) {
   const all = (await readTab("transfers", "L")).slice(1);
   for (const r of due) {
     if (tabs.includes(r.tab)) { log(`snapshot ${r.tab}: tab already exists, not overwritten`); await sheets(`/values/${rng(`snapshots!C${r.row}:E${r.row}`)}?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values: [["exists", new Date().toISOString(), ""]] }) }); continue; }
-    const held = holdingsAt(all, r.at);
+    const held = snapshotRows(all, tabs.includes("pending") ? (await readTab("pending", "H")).slice(1) : [], r.at);   // on chain + still pending
     await sheets(`:batchUpdate`, { method: "POST", body: JSON.stringify({ requests: [{ addSheet: { properties: { title: r.tab } } }] }) });
     await writeTab(r.tab, [HOLDINGS_HEADER, ...held]);
     await sheets(`/values/${rng(`snapshots!C${r.row}:E${r.row}`)}?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values: [["taken", new Date().toISOString(), held.length]] }) });

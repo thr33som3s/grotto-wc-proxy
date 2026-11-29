@@ -2,7 +2,7 @@
 import { JSDOM } from "jsdom";
 import fs from "fs";
 import assert from "assert/strict";
-const html = fs.readFileSync("/home/claude/repo/site/conn3ct_header_v60.html", "utf8");
+const html = fs.readFileSync("/home/claude/repo/site/conn3ct_header_v61.html", "utf8");
 const js = html.split("<script>")[1].split("</script>")[0];
 const dom = new JSDOM(`<div class="c-view-bar"><button id="view-all"></button><button id="view-mine"></button></div><div id="wallet-pill"><span id="wallet-addr"></span><button id="disconnect-btn"></button></div><input id="search-input"><div id="c-grid"></div><div id="c-lb"><img id="lb-img"><div id="lb-data"></div></div><div id="results-count"></div>`, { runScripts: "outside-only", url: "https://thr33som3s.com/conn3ct" });
 const w = dom.window, d = w.document; w.HTMLElement.prototype.scrollIntoView = () => {};
@@ -187,7 +187,7 @@ const info = { id: cfg.id, name: cfg.name, intro: ['para one'], roles: scfg.role
   held: ['gen2:1019'], heldCounts: { 'gen2:1019': 2 }, balances: { 'univ3rs3:70069': 4, 'univ3rs3:317004': 2, 'univ3rs3:70071': 3 }, entry: null };
 const posts = [];
 T.set({ walletAddr: '0xabc', session: { wallet: '0xabc', profile: { username: 'p' } }, provider: { getSigner: () => ({ signMessage: async () => '0xsig' }) },
-  api: async (path, o) => { if (path.startsWith('/commit?phase=event&')) return info; posts.push(o.body);
+  api: async (path, o) => { if (path.startsWith('/commit?phase=owed')) return { owed: [] }; if (path.startsWith('/commit?phase=event&')) return info; posts.push(o.body);
     const pl = E.cleanPayload(o.body), ent = E.entryClaims(scfg, pl);
     return { issuedAt: 'x', message: 'm', ...ent, ...(pl.pay ? { pay: { editions: pl.pay, amount: E.payTotal(scfg.pay.cost, pl.pay), currency: scfg.pay.currency } } : {}) }; } });
 T.refreshPlayerUi(); assert.equal(d.getElementById('view-build3r'), null);
@@ -247,5 +247,5 @@ await T.openEvent(cfg.id);
 h = mb();
 assert.match(h, /claims: 2 \(up to 4 once everything sent arrives\) · entries on the wheel: 6/); assert.match(h, /cited/);
 assert.match(h, /committed to pay 0.01 ETH for 1 edition/);
-console.log("client tests (v60 build3r rules + pay + generic 3v3nts): all passed");
+console.log("client tests (v61 build3r rules + pay + generic 3v3nts): all passed");
 process.exit(0);

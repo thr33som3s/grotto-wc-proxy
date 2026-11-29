@@ -257,8 +257,20 @@ export function checkEntry(cfg, p, held, live, heldN = new Map()) {
 // { claims, entries } if everything sent arrives.
 export function entryClaims(cfg, p) { const o = outcome(cfg, p); return { claims: o.claims, entries: o.entries }; }
 
-// What moves on-chain: [{ key, dest, qty }]
-export const moves = (p) => [...p.burn.map((x) => ({ key: x.key, dest: DEST.burn, qty: x.qty })), ...p.vault.map((x) => ({ key: x.key, dest: DEST.vault, qty: x.qty }))];
+// Pending editions (owed, not minted yet) can be burned or vaulted too (thr33s's rule): the minted editions are sent
+// now; the rest are a commitment, sent once minted. The server sets x.pending on each burn/vault line at entry.
+// What moves on chain now: [{ key, dest, qty }] (the minted part only)
+export const moves = (p) => [...p.burn.map((x) => ({ key: x.key, dest: DEST.burn, qty: x.qty - (x.pending || 0) })), ...p.vault.map((x) => ({ key: x.key, dest: DEST.vault, qty: x.qty - (x.pending || 0) }))].filter((m) => m.qty > 0);
+// Splits each burn/vault line into what's sent now (minted, up to the wallet's balance) and what's committed (pending).
+export function splitPending(p, onChain) {
+  const left = new Map(onChain);
+  for (const r of ["burn", "vault"]) for (const x of p[r]) {
+    const now = Math.min(x.qty, Math.max(0, left.get(x.key) || 0));
+    left.set(x.key, (left.get(x.key) || 0) - now);
+    if (x.qty - now > 0) x.pending = x.qty - now; else delete x.pending;
+  }
+  return p;
+}
 
 // sent: { "key>dest": { sent } } from sentTo. Burns and vaults count only up to the amount committed, and a rule
 // only pays out on what has arrived (a group of 3 → 2 pays nothing until all 3 are in).
@@ -266,8 +278,8 @@ export function confirmedClaims(cfg, p, sent) {
   const arrived = {};
   const pa = { ...p, burn: [], vault: [] };
   for (const r of ["burn", "vault"]) for (const x of p[r]) {
-    const k = `${x.key}>${DEST[r]}`, s = Math.min(x.qty, (sent[k] || {}).sent || 0);
-    arrived[k] = s; if (s > 0) pa[r].push({ key: x.key, qty: s });
+    const k = `${x.key}>${DEST[r]}`, pend = x.pending || 0, s = Math.min(x.qty - pend, (sent[k] || {}).sent || 0);
+    arrived[k] = s; if (s + pend > 0) pa[r].push({ key: x.key, qty: s + pend });   // committed pending editions count from the commitment
   }
   const all = outcome(cfg, p), now = outcomeLenient(cfg, pa);
   return { arrived, claims: now.claims, entries: now.entries, pending: all.claims - now.claims, pendingEntries: all.entries - now.entries };
@@ -288,6 +300,11 @@ function outcomeLenient(cfg, p) {
   return res;
 }
 
+function pendingNote(p, l) {
+  if (l.role !== "burn" && l.role !== "vault") return "";
+  const pend = p[l.role].filter((x) => l.keys.includes(x.key)).reduce((a, x) => a + (x.pending || 0), 0);
+  return pend ? ` (${l.in - pend} sent now, ${pend} pending mint: committed, sent once minted)` : "";
+}
 export function entryMessage(cfg, wallet, p, names, issuedAt) {
   const nm = (k) => names[k] || k;
   const o = outcome(cfg, p);
@@ -295,7 +312,7 @@ export function entryMessage(cfg, wallet, p, names, issuedAt) {
   const lines = o.lines.map((l) => l.role === "pay"
     ? `  commits to pay ${l.amount} ${cfg.pay.currency} for ${l.in} edition${l.in !== 1 ? "s" : ""} (${l.rule}), paid off chain → ${l.out} ${l.unit}`
     : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}`
-    + `${l.role === "cite" ? "" : " x" + l.in} [${l.rule}] → ${l.out} ${l.unit}`);
+    + `${l.role === "cite" ? "" : " x" + l.in}${pendingNote(p, l)} [${l.rule}] → ${l.out} ${l.unit}`);
   return `thr33som3s 3v3nt: ${cfg.name}\nentry: final, one per collector\n\nwallet: ${wallet}\nsigned: ${issuedAt}\n\n${lines.join("\n")}\n\n`
     + `if everything sent arrives by the close: ${o.claims} claim${o.claims !== 1 ? "s" : ""}, ${o.entries} entr${o.entries !== 1 ? "ies" : "y"} on the wheel\n\nSigning is free and moves nothing now.`;
 }

@@ -276,3 +276,54 @@ test("handler: pay first come, first served; the total holds even when two sign 
   assert.equal((await call("GET", { phase: "event", id: "pay-fcfs" }, null, A2)).j.pay.left, 0);
   assert.match((await enter(W2, A2, 1)).j.error, /all taken/);
 });
+
+// ── pending pieces (thr33s's rules): pending editions count as held and can be burned/vaulted; minted ones go now,
+// the rest are a commitment, finalized when the collector next goes to burn after they're minted ──
+test("pending: split into sent-now (minted) and committed (pending); committed counts at once; the message says so", () => {
+  const cfg = { ...E.cleanEvent({ id: "pend-x", tokens: [{ key: "univ3rs3:13036", role: "burn" }, { key: "univ3rs3:1", role: "vault" }] }).config, name: "x" };
+  const p = E.splitPending(E.cleanPayload({ burn: [{ key: "univ3rs3:13036", qty: 5 }], vault: [{ key: "univ3rs3:1", qty: 1 }] }), new Map([["univ3rs3:13036", 2], ["univ3rs3:1", 1]]));
+  assert.deepEqual(p.burn, [{ key: "univ3rs3:13036", qty: 5, pending: 3 }]); assert.deepEqual(p.vault, [{ key: "univ3rs3:1", qty: 1 }]);
+  assert.deepEqual(E.moves(p), [{ key: "univ3rs3:13036", dest: "333burn", qty: 2 }, { key: "univ3rs3:1", dest: "3vault", qty: 1 }], "only the minted part moves now");
+  assert.deepEqual(E.confirmedClaims(cfg, p, {}), { arrived: { "univ3rs3:13036>333burn": 0, "univ3rs3:1>3vault": 0 }, claims: 3, entries: 0, pending: 3, pendingEntries: 0 }, "3 committed count now; 2 + 1 to arrive");
+  assert.deepEqual(E.confirmedClaims(cfg, p, { "univ3rs3:13036>333burn": { sent: 2 }, "univ3rs3:1>3vault": { sent: 1 } }).claims, 6);
+  assert.match(E.entryMessage(cfg, "0xabc", p, { "univ3rs3:13036": "Stan Thomas #036" }, "t"), /to burn at 333burn: Stan Thomas #036 x5 \(2 sent now, 3 pending mint: committed, sent once minted\)/);
+  const allPending = E.splitPending(E.cleanPayload({ burn: [{ key: "univ3rs3:13036", qty: 4 }] }), new Map());
+  assert.deepEqual(E.moves(allPending), [], "nothing minted: nothing moves now");
+});
+test("handler: pending editions add to burnable balances; an entry burning them is split and stored; owed sends follow mint and arrival", async () => {
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  const pcfg = { id: "pend-burn", name: "pend burn", status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" },
+    tokens: [{ key: "univ3rs3:13036", role: "burn" }] };
+  assert.equal((await call("POST", {}, { phase: "build3r", config: pcfg }, ARTIST)).code, 200);
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const Wp = ethers.Wallet.createRandom(), P = Wp.address.toLowerCase();
+  sheets.pending = [["collection","token_id","wallet","owed","minted","remaining","source","since"], ["univ3rs3","13036",P,"5","0","5","f13","2026-11-13T00:00:00Z"]];
+  sheets.holdings = [...sheets.holdings.filter((r) => r[2] !== P), ["univ3rs3","13036",P,"1"]];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const g = await call("GET", { phase: "event", id: "pend-burn" }, null, P);
+  assert.deepEqual(g.j.balances, { "univ3rs3:13036": 6 }); assert.deepEqual(g.j.pendingBalances, { "univ3rs3:13036": 5 }, "1 minted + 5 pending");
+  assert.match((await call("POST", {}, { phase: "event", id: "pend-burn", burn: [{ key: "univ3rs3:13036", qty: 7 }] }, P)).j.error, /hold only 6/);
+  const prep = await call("POST", {}, { phase: "event", id: "pend-burn", burn: [{ key: "univ3rs3:13036", qty: 4 }] }, P);
+  assert.equal(prep.j.claims, 4); assert.match(prep.j.message, /1 sent now, 3 pending mint: committed/);
+  const ok = await call("POST", {}, { phase: "event", id: "pend-burn", burn: [{ key: "univ3rs3:13036", qty: 4 }], issuedAt: prep.j.issuedAt, signature: await Wp.signMessage(prep.j.message) }, P);
+  assert.equal(ok.code, 201); assert.deepEqual(ok.j.payload.burn, [{ key: "univ3rs3:13036", qty: 4, pending: 3 }]);
+  let after = await call("GET", { phase: "event", id: "pend-burn" }, null, P);
+  assert.equal(after.j.confirmed.claims, 3, "the 3 committed count at once"); assert.equal(after.j.confirmed.pending, 1, "the 1 minted to arrive");
+  let owed = (await call("GET", { phase: "owed" }, null, P)).j.owed;
+  assert.deepEqual(owed, [{ id: "pend-burn", name: "pend burn", key: "univ3rs3:13036", dest: "333burn", qty: 3, ready: 1 }], "3 committed; the 1 minted one counts as ready until the minted part is sent");
+  // the minted one is sent; then 2 of the pending are minted to them: 2 ready; then they send those 2
+  const BURN = "0x3d373231a0a60bb6203fd1a91e3f058100c2244d";
+  sheets.transfers.push(["ethereum","univ3rs3","","13036",P,BURN,"1","transfer","1","2026-11-13T18:30:00Z","0xm1"]);
+  sheets.holdings = [...sheets.holdings.filter((r) => r[2] !== P), ["univ3rs3","13036",P,"2"]];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  owed = (await call("GET", { phase: "owed" }, null, P)).j.owed;
+  assert.deepEqual(owed.map((o) => [o.qty, o.ready]), [[3, 2]]);
+  after = await call("GET", { phase: "event", id: "pend-burn" }, null, P);
+  assert.equal(after.j.confirmed.claims, 4, "the minted one arrived");
+  sheets.transfers.push(["ethereum","univ3rs3","","13036",P,BURN,"2","transfer","1","2026-11-15T10:00:00Z","0xm2"]);
+  sheets.holdings = sheets.holdings.filter((r) => r[2] !== P);
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  owed = (await call("GET", { phase: "owed" }, null, P)).j.owed;
+  assert.deepEqual(owed.map((o) => [o.qty, o.ready]), [[1, 0]], "2 finalized; 1 still pending mint");
+  assert.equal((await call("GET", { phase: "owed" }, null)).code, 401);
+});

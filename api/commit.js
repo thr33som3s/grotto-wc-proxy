@@ -5,10 +5,12 @@
 // Entries for candidacy: [{ race: "KY", candidate: "univ3rs3:10001" }, ...]
 // Demographics: { demographics: [{ kind: free|added|straddle, card?, team?, color, tiers, races }], inserts: [{ key, qty }] }
 import { store } from "./_lib/store.js";
-import { readHoldings, readTransfers, readUsResults, readSnapshot, readSnapshotRequests } from "./_lib/ledger.js";
+import { readHoldings, readTransfers, readUsResults, readSnapshot, readSnapshotRequests, readPending } from "./_lib/ledger.js";
 import { F13, F13_HOLD, F13_BURN, f13Collections, f13Window, snapshotHolds, checkF13, f13Claims, f13Confirmed, f13Message } from "./_lib/f13.js";
 import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
+import { splitPending, DEST } from "./_lib/events.js";
+import { DESTINATIONS } from "./_lib/l3ction.js";
 import { cleanEvent, usesSnapshot, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
@@ -24,7 +26,7 @@ export default async function handler(req, res) {
   const wallet = walletFromReq(req);
   const phase = String((req.method === "GET" ? req.query.phase : body(req).phase) || "");
   if (req.method === "GET" && phase === "map") return map(res, KEY, wallet);
-  if (phase === "events" || phase === "build3r" || phase === "event") { try { return await events(req, res, phase, wallet, KEY); } catch (e) { return res.status(502).json({ error: e.message }); } }
+  if (phase === "events" || phase === "build3r" || phase === "event" || phase === "owed") { try { return await events(req, res, phase, wallet, KEY); } catch (e) { return res.status(502).json({ error: e.message }); } }
   if (phase === "f13") { try { return await f13(req, res, wallet, KEY); } catch (e) { return res.status(502).json({ error: e.message }); } }
   const win = windowState(phase, Date.now(), wallet);
   if (!win) return res.status(400).json({ error: "unknown phase" });
@@ -298,6 +300,12 @@ async function events(req, res, phase, wallet, KEY) {
     if (isArtist && req.query.all) { const snaps = await readSnapshotRequests(KEY); return res.status(200).json({ events: list.map((c) => ({ ...c, snapshotStatus: snaps.get(c.snapshot?.tab) || null })) }); }
     return res.status(200).json({ events: list.filter((c) => c.status === "published").map((c) => ({ id: c.id, name: c.name, window: eventWindow(c, Date.now(), TEST_MODE) })) });
   }
+  // Committed burns/vaults of pending editions, across every published 3v3nt, still to be sent: "you have committed
+  // burns which will be finalized now" once those editions are minted to the collector.
+  if (phase === "owed") {
+    if (!wallet) return res.status(401).json({ error: "sign in first" });
+    return res.status(200).json({ owed: await owedSends(wallet, KEY) });
+  }
   if (phase === "build3r") {
     if (!isArtist) return res.status(403).json({ error: "build3r is for thr33s" });
     if (req.method === "GET") { const c = await loadEvent(String(req.query.id || "")); return c ? res.status(200).json({ config: c, snapshot: (await readSnapshotRequests(KEY)).get(c.snapshot.tab) || null }) : res.status(404).json({ error: "no such 3v3nt" }); }
@@ -322,7 +330,11 @@ async function events(req, res, phase, wallet, KEY) {
   const snapTaken = usesSnapshot(cfg) && ((await readSnapshotRequests(KEY)).get(cfg.snapshot.tab) || {}).status === "taken";
   const snapReady = !usesSnapshot(cfg) || snapTaken || TEST_MODE;
   win.snapshotReady = snapReady;
-  const holdRows = async () => (!usesSnapshot(cfg) || (TEST_MODE && !snapTaken)) ? readHoldings(KEY) : snapTaken ? readSnapshot(cfg.snapshot.tab, KEY) : [];
+  // Pending editions count as held (snapshots already include them; live holdings get them added here).
+  const withPending = async () => { const [h, p] = await Promise.all([readHoldings(KEY), readPending(KEY)]);
+    return [...h, ...p.filter((x) => x.remaining > 0).map((x) => ({ key: x.key, coll: x.coll, id: x.id, wallet: x.wallet, balance: x.remaining }))]; };
+  const holdRows = async () => (!usesSnapshot(cfg) || (TEST_MODE && !snapTaken)) ? withPending() : snapTaken ? readSnapshot(cfg.snapshot.tab, KEY) : [];
+  const pendingOf = async (w) => new Map((await readPending(KEY)).filter((x) => x.wallet === w && x.remaining > 0).map((x) => [x.key, x.remaining]));
   // Pay: editions committed so far by everyone (for the first-come, first-served total).
   const payTaken = async () => ((await store("list_commitments", { phase: stored })).commitments || []).reduce((a, c) => a + (Number(c.payload?.pay) || 0), 0);
   if (req.method === "GET") {
@@ -342,6 +354,10 @@ async function events(req, res, phase, wallet, KEY) {
       out.heldCounts = Object.fromEntries(heldCounts(cfg, hrows, wallet));
       const movable = new Set([...roleKeys(cfg, "burn"), ...roleKeys(cfg, "vault")]);
       out.balances = Object.fromEntries(holdings.filter((h) => h.wallet === wallet && movable.has(h.key) && h.balance > 0).map((h) => [h.key, h.balance]));
+      // pending editions can be committed to burn/vault too: they add to the balance, shown apart
+      const pend = await pendingOf(wallet);
+      out.pendingBalances = {};
+      for (const [k, n] of pend) if (movable.has(k)) { out.balances[k] = (out.balances[k] || 0) + n; out.pendingBalances[k] = n; }
       out.entry = mine.commitment || null;
       if (out.entry) {
         const from = TEST_MODE ? Date.parse(out.entry.submitted_at) : Date.parse(cfg.window.opens);
@@ -370,7 +386,11 @@ async function events(req, res, phase, wallet, KEY) {
   // is kept with the entry as heldCounts.
   payload.heldCounts = Object.fromEntries(payload.hold.map((x) => [x.key, counted.get(x.key) || 0]));
   const heldN = new Map(Object.entries(payload.heldCounts));
-  const live = TEST_MODE ? { get: () => 999 } : new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
+  // What can be burned or vaulted: minted editions plus pending ones. The minted ones go now; the rest are committed.
+  const onChain = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
+  const pend = await pendingOf(wallet);
+  const live = TEST_MODE ? { get: () => 999 } : new Map([...new Set([...onChain.keys(), ...pend.keys()])].map((k) => [k, (onChain.get(k) || 0) + (pend.get(k) || 0)]));
+  splitPending(payload, TEST_MODE ? new Map([...payload.burn, ...payload.vault].map((x) => [x.key, 999])) : onChain);
   const problems = checkEntry(cfg, payload, held, live, heldN);
   if (problems.length) return res.status(422).json({ error: problems[0], problems });
   const payCap = payload.pay && cfg.pay && cfg.pay.maxTotal !== null && cfg.pay.maxTotal !== undefined ? cfg.pay.maxTotal : null;
@@ -397,4 +417,26 @@ async function events(req, res, phase, wallet, KEY) {
     return res.status(409).json({ error: r.error === "already submitted" ? "you already submitted your entry; it is final" : r.error });
   }
   return res.status(201).json({ ok: true, submitted_at: r.submitted_at, payload });
+}
+
+// Each committed pending burn/vault still to be sent: { id, name, key, dest, qty, ready } where ready = how many of
+// those editions the wallet now holds on chain. Finalized once the ledger sees enough arrive after the entry.
+async function owedSends(wallet, KEY) {
+  const { events: rows = [] } = await store("list_events", {});
+  const cfgs = rows.map(parseEvent).filter((c) => c && c.status === "published");
+  const [transfers, holdings] = await Promise.all([readTransfers(KEY), readHoldings(KEY)]);
+  const onChain = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
+  const out = [];
+  for (const cfg of cfgs) {
+    const c = (await store("get_commitment", { phase: storedPhase(`event:${cfg.id}`), wallet })).commitment;
+    if (!c) continue;
+    for (const r of ["burn", "vault"]) for (const x of c.payload[r] || []) {
+      if (!(x.pending > 0)) continue;
+      const dest = DEST[r], to = DESTINATIONS[dest];
+      const arrived = transfers.filter((t) => t.key === x.key && t.from === wallet && t.to === to && Date.parse(t.time) >= Date.parse(c.submitted_at)).reduce((a, t) => a + t.amount, 0);
+      const owed = Math.max(0, x.pending - Math.max(0, arrived - (x.qty - x.pending)));   // what was sent counts for the minted part first
+      if (owed > 0) out.push({ id: cfg.id, name: cfg.name, key: x.key, dest, qty: owed, ready: Math.min(owed, onChain.get(x.key) || 0) });
+    }
+  }
+  return out;
 }
