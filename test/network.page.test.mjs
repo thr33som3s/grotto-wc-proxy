@@ -36,7 +36,7 @@ function fakeWallet(chainId) {   // EIP-1193, like MetaMask; switching takes a m
   assert.equal((await flexible.getNetwork()).chainId, 1, "a network-flexible connection follows the wallet");
 }
 // 2. v62's ensureNetwork, in the page
-const html = fs.readFileSync(new URL("../site/conn3ct_header_v62.html", import.meta.url), "utf8");
+const html = fs.readFileSync(new URL("../site/conn3ct_header_v63.html", import.meta.url), "utf8");
 const js = html.split("<script>")[1].split("</script>")[0];
 const run = async (wal, chain) => {
   const dom = new JSDOM(`<div></div>`, { runScripts: "outside-only", url: "https://thr33som3s.com/conn3ct" });
