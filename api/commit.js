@@ -9,7 +9,7 @@ import { readHoldings, readTransfers, readUsResults, readSnapshot, readSnapshotR
 import { F13, F13_HOLD, F13_BURN, f13Collections, f13Window, snapshotHolds, checkF13, f13Claims, f13Confirmed, f13Message } from "./_lib/f13.js";
 import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
-import { splitPending, DEST } from "./_lib/events.js";
+import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
 import { cleanEvent, usesSnapshot, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
@@ -334,6 +334,13 @@ async function events(req, res, phase, wallet, KEY) {
   const withPending = async () => { const [h, p] = await Promise.all([readHoldings(KEY), readPending(KEY)]);
     return [...h, ...p.filter((x) => x.remaining > 0).map((x) => ({ key: x.key, coll: x.coll, id: x.id, wallet: x.wallet, balance: x.remaining }))]; };
   const holdRows = async () => (!usesSnapshot(cfg) || (TEST_MODE && !snapTaken)) ? withPending() : snapTaken ? readSnapshot(cfg.snapshot.tab, KEY) : [];
+  // Pieces this collector committed in the 3v3nts this one excludes from (looked up live, per collector).
+  const excludedOf = async (w) => {
+    if (!(cfg.exclude || []).length) return null;
+    const prior = {};
+    for (const x of cfg.exclude) { const c = (await store("get_commitment", { phase: storedPhase(`event:${x.from}`), wallet: w })).commitment; if (c) prior[x.from] = c.payload; }
+    return excludedFor(cfg, prior);
+  };
   const pendingOf = async (w) => new Map((await readPending(KEY)).filter((x) => x.wallet === w && x.remaining > 0).map((x) => [x.key, x.remaining]));
   // Pay: editions committed so far by everyone (for the first-come, first-served total).
   const payTaken = async () => ((await store("list_commitments", { phase: stored })).commitments || []).reduce((a, c) => a + (Number(c.payload?.pay) || 0), 0);
@@ -354,10 +361,17 @@ async function events(req, res, phase, wallet, KEY) {
       out.heldCounts = Object.fromEntries(heldCounts(cfg, hrows, wallet));
       const movable = new Set([...roleKeys(cfg, "burn"), ...roleKeys(cfg, "vault")]);
       out.balances = Object.fromEntries(holdings.filter((h) => h.wallet === wallet && movable.has(h.key) && h.balance > 0).map((h) => [h.key, h.balance]));
+      const ex = await excludedOf(wallet);
       // pending editions can be committed to burn/vault too: they add to the balance, shown apart
       const pend = await pendingOf(wallet);
       out.pendingBalances = {};
       for (const [k, n] of pend) if (movable.has(k)) { out.balances[k] = (out.balances[k] || 0) + n; out.pendingBalances[k] = n; }
+      if (ex) {   // pieces used in an excluded-from 3v3nt don't appear for this collector
+        out.excluded = Object.fromEntries(Object.entries(ex).map(([r, set]) => [r, [...set]]).filter(([, v]) => v.length));
+        for (const r of ["burn", "vault"]) for (const k of ex[r]) if (!roleKeys(cfg, r === "burn" ? "vault" : "burn").includes(k) || ex[r === "burn" ? "vault" : "burn"].has(k)) { delete out.balances[k]; delete out.pendingBalances[k]; }
+        out.held = out.held.filter((k) => !ex.hold.has(k));
+        for (const k of ex.hold) delete out.heldCounts[k];
+      }
       out.entry = mine.commitment || null;
       if (out.entry) {
         const from = TEST_MODE ? Date.parse(out.entry.submitted_at) : Date.parse(cfg.window.opens);
@@ -391,7 +405,7 @@ async function events(req, res, phase, wallet, KEY) {
   const pend = await pendingOf(wallet);
   const live = TEST_MODE ? { get: () => 999 } : new Map([...new Set([...onChain.keys(), ...pend.keys()])].map((k) => [k, (onChain.get(k) || 0) + (pend.get(k) || 0)]));
   splitPending(payload, TEST_MODE ? new Map([...payload.burn, ...payload.vault].map((x) => [x.key, 999])) : onChain);
-  const problems = checkEntry(cfg, payload, held, live, heldN);
+  const problems = checkEntry(cfg, payload, held, live, heldN, await excludedOf(wallet));
   if (problems.length) return res.status(422).json({ error: problems[0], problems });
   const payCap = payload.pay && cfg.pay && cfg.pay.maxTotal !== null && cfg.pay.maxTotal !== undefined ? cfg.pay.maxTotal : null;
   if (payCap !== null) {

@@ -123,6 +123,11 @@ export function cleanEvent(c, now = Date.now()) {
   const pay = c?.pay || {};
   out.pay = { enabled: !!pay.enabled, cost: DECIMAL_RE.test(String(pay.cost ?? "").trim()) ? String(pay.cost).trim().replace(/^0+(?=\d)/, "") : "",
     currency: String(pay.currency || "").trim().slice(0, 12), maxPer: whole(pay.maxPer, null, 1), maxTotal: whole(pay.maxTotal, null, 1) };
+  // Exclusions (thr33s's, X-Mas night 2): pieces a collector committed in an earlier 3v3nt can't be used by that
+  // collector here. [{ from: "<3v3nt id>", roles: ["burn"] }]: what they committed to `roles` there is off limits in
+  // the same roles here. Looked up live, per collector, when they open or enter this 3v3nt.
+  out.exclude = (Array.isArray(c?.exclude) ? c.exclude : []).map((x) => ({ from: String(x?.from || "").toLowerCase(),
+    roles: (Array.isArray(x?.roles) ? x.roles : ["burn"]).filter((r) => ROLES.includes(r)) })).filter((x) => ID_RE.test(x.from) && x.from !== id && x.roles.length);
   if (out.status === "published") {
     if (!out.name) problems.push("give the 3v3nt a name before publishing");
     if (out.pay.enabled && (!out.pay.cost || !out.pay.currency)) problems.push("the pay option needs a cost per edition and a currency");
@@ -219,9 +224,22 @@ export function outcome(cfg, p) {
   return res;
 }
 
+// From a collector's entries in earlier 3v3nts, the pieces they may not use here: { role: Set(keys) }.
+export function excludedFor(cfg, priorEntries) {
+  const out = Object.fromEntries(ROLES.map((r) => [r, new Set()]));
+  for (const x of cfg.exclude || []) {
+    const p = priorEntries[x.from]; if (!p) continue;
+    for (const r of x.roles) for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key);
+  }
+  return out;
+}
 // held: Set of holder tokens this wallet qualifies with (snapshot or now); live: Map key -> balance now.
-export function checkEntry(cfg, p, held, live, heldN = new Map()) {
+export function checkEntry(cfg, p, held, live, heldN = new Map(), excluded = null) {
   const out = [];
+  if (excluded) for (const r of ROLES) for (const it of p[r] || []) {
+    const k = typeof it === "string" ? it : it.key;
+    if (excluded[r].has(k)) out.push(`you used ${k} in an earlier 3v3nt, so it isn't available to you here`);
+  }
   const pool = Object.fromEntries(ROLES.map((r) => [r, new Set(roleKeys(cfg, r))]));
   const twice = (list, what) => { const s = new Set(); for (const k of list) { if (s.has(k)) out.push(`${k} is ${what} twice`); s.add(k); } };
   for (const x of p.hold) {

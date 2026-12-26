@@ -250,6 +250,10 @@ function cleanEvent(c, now = Date.now()) {
     maxPer: whole(pay.maxPer, null, 1),
     maxTotal: whole(pay.maxTotal, null, 1)
   };
+  out.exclude = (Array.isArray(c == null ? void 0 : c.exclude) ? c.exclude : []).map((x) => ({
+    from: String((x == null ? void 0 : x.from) || "").toLowerCase(),
+    roles: (Array.isArray(x == null ? void 0 : x.roles) ? x.roles : ["burn"]).filter((r) => ROLES.includes(r))
+  })).filter((x) => ID_RE.test(x.from) && x.from !== id && x.roles.length);
   if (out.status === "published") {
     if (!out.name) problems.push("give the 3v3nt a name before publishing");
     if (out.pay.enabled && (!out.pay.cost || !out.pay.currency)) problems.push("the pay option needs a cost per edition and a currency");
@@ -336,8 +340,21 @@ function outcome(cfg, p) {
   }
   return res;
 }
-function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map()) {
+function excludedFor(cfg, priorEntries) {
+  const out = Object.fromEntries(ROLES.map((r) => [r, /* @__PURE__ */ new Set()]));
+  for (const x of cfg.exclude || []) {
+    const p = priorEntries[x.from];
+    if (!p) continue;
+    for (const r of x.roles) for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key);
+  }
+  return out;
+}
+function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), excluded = null) {
   const out = [];
+  if (excluded) for (const r of ROLES) for (const it of p[r] || []) {
+    const k = typeof it === "string" ? it : it.key;
+    if (excluded[r].has(k)) out.push(`you used ${k} in an earlier 3v3nt, so it isn't available to you here`);
+  }
   const pool = Object.fromEntries(ROLES.map((r) => [r, new Set(roleKeys(cfg, r))]));
   const twice = (list, what) => {
     const s = /* @__PURE__ */ new Set();

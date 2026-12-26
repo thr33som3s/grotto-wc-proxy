@@ -327,3 +327,38 @@ test("handler: pending editions add to burnable balances; an entry burning them 
   assert.deepEqual(owed.map((o) => [o.qty, o.ready]), [[1, 0]], "2 finalized; 1 still pending mint");
   assert.equal((await call("GET", { phase: "owed" }, null)).code, 401);
 });
+
+// ── exclusions (thr33s's, X-Mas night 2): what a collector committed to burn in night 1 isn't available to them in night 2 ──
+test("exclude: cleaned; excludedFor reads the earlier entry", () => {
+  const { config } = E.cleanEvent({ id: "xmas-2", exclude: [{ from: "XMAS-1", roles: ["burn", "nope"] }, { from: "xmas-2" }, { from: "bad id" }] });
+  assert.deepEqual(config.exclude, [{ from: "xmas-1", roles: ["burn"] }], "lowercased, unknown roles dropped, self and bad ids dropped");
+  const ex = E.excludedFor(config, { "xmas-1": { burn: [{ key: "univ3rs3:1", qty: 3 }], vault: [{ key: "univ3rs3:2", qty: 1 }], hold: [], cite: [] } });
+  assert.deepEqual([...ex.burn], ["univ3rs3:1"]); assert.deepEqual([...ex.vault], [], "only the listed roles");
+  assert.deepEqual([...E.excludedFor(config, {}).burn], [], "no earlier entry: nothing excluded");
+});
+test("handler: night 2 hides and refuses the pieces each collector burned in night 1, live; others unaffected", async () => {
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  const keys = ["univ3rs3:1", "univ3rs3:2", "univ3rs3:3"];
+  const base = { status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" }, tokens: keys.map((key) => ({ key, role: "burn" })),
+    rules: [{ role: "burn", scope: "group", keys, n: 3, m: 1, unit: "claims" }] };
+  assert.equal((await call("POST", {}, { phase: "build3r", config: { ...base, id: "xmas-n1", name: "n1" } }, ARTIST)).code, 200);
+  assert.equal((await call("POST", {}, { phase: "build3r", config: { ...base, id: "xmas-n2", name: "n2", exclude: [{ from: "xmas-n1", roles: ["burn"] }] } }, ARTIST)).code, 200);
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const Wa = ethers.Wallet.createRandom(), Aa = Wa.address.toLowerCase(), Wb = ethers.Wallet.createRandom(), Ab = Wb.address.toLowerCase();
+  sheets.holdings = [...sheets.holdings, ...keys.flatMap((k) => [[k.split(":")[0], k.split(":")[1], Aa, "9"], [k.split(":")[0], k.split(":")[1], Ab, "9"]])];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const enter = async (w, a, id, burn) => { const prep = await call("POST", {}, { phase: "event", id, burn }, a); if (prep.code !== 200) return prep;
+    return call("POST", {}, { phase: "event", id, burn, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); };
+  // before night 1 entry: nothing excluded
+  assert.deepEqual(Object.keys((await call("GET", { phase: "event", id: "xmas-n2" }, null, Aa)).j.balances).sort(), keys);
+  // A burns #1 x3 in night 1
+  assert.equal((await enter(Wa, Aa, "xmas-n1", [{ key: "univ3rs3:1", qty: 3 }])).code, 201);
+  const g = await call("GET", { phase: "event", id: "xmas-n2" }, null, Aa);
+  assert.deepEqual(Object.keys(g.j.balances).sort(), ["univ3rs3:2", "univ3rs3:3"], "#1 gone for A, though A still holds 9");
+  assert.deepEqual(g.j.excluded, { burn: ["univ3rs3:1"] });
+  assert.deepEqual(Object.keys((await call("GET", { phase: "event", id: "xmas-n2" }, null, Ab)).j.balances).sort(), keys, "B unaffected");
+  const no = await call("POST", {}, { phase: "event", id: "xmas-n2", burn: [{ key: "univ3rs3:1", qty: 1 }, { key: "univ3rs3:2", qty: 2 }] }, Aa);
+  assert.equal(no.code, 422); assert.match(no.j.error, /used univ3rs3:1 in an earlier 3v3nt/);
+  assert.equal((await enter(Wa, Aa, "xmas-n2", [{ key: "univ3rs3:2", qty: 3 }])).code, 201, "A can burn other inserts");
+  assert.equal((await enter(Wb, Ab, "xmas-n2", [{ key: "univ3rs3:1", qty: 3 }])).code, 201, "B can burn #1");
+});
