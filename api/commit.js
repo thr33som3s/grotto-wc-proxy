@@ -11,7 +11,7 @@ import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
-import { cleanEvent, usesSnapshot, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage } from "./_lib/events.js";
+import { cleanEvent, usesSnapshot, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
   univ3rs3Tokens, collectionTokens, checkDemographics, demographicsMessage, demographicsItems, sentTo, confirmSpan, PHASES, candidateRaces, shortName,
@@ -335,12 +335,14 @@ async function events(req, res, phase, wallet, KEY) {
     return [...h, ...p.filter((x) => x.remaining > 0).map((x) => ({ key: x.key, coll: x.coll, id: x.id, wallet: x.wallet, balance: x.remaining }))]; };
   const holdRows = async () => (!usesSnapshot(cfg) || (TEST_MODE && !snapTaken)) ? withPending() : snapTaken ? readSnapshot(cfg.snapshot.tab, KEY) : [];
   // Pieces this collector committed in the 3v3nts this one excludes from (looked up live, per collector).
-  const excludedOf = async (w) => {
-    if (!(cfg.exclude || []).length) return null;
+  const priorOf = async (w) => {
     const prior = {};
-    for (const x of cfg.exclude) { const c = (await store("get_commitment", { phase: storedPhase(`event:${x.from}`), wallet: w })).commitment; if (c) prior[x.from] = c.payload; }
-    return excludedFor(cfg, prior);
+    for (const x of cfg.exclude || []) { const c = (await store("get_commitment", { phase: storedPhase(`event:${x.from}`), wallet: w })).commitment; if (c) prior[x.from] = c.payload; }
+    return prior;
   };
+  const excludedOf = async (w, prior = null, resetFrom = null) => ((cfg.exclude || []).length ? excludedFor(cfg, prior || await priorOf(w), resetFrom) : null);
+  // The 3v3nts this one's resets give back (their own rules say what a collector's burn claims there were).
+  const priorCfgsOf = async () => Object.fromEntries((await Promise.all((cfg.resets || []).map(async (r) => [r.from, await loadEvent(r.from)]))).filter(([, c]) => c));
   const pendingOf = async (w) => new Map((await readPending(KEY)).filter((x) => x.wallet === w && x.remaining > 0).map((x) => [x.key, x.remaining]));
   // Pay: editions committed so far by everyone (for the first-come, first-served total).
   const payTaken = async () => ((await store("list_commitments", { phase: stored })).commitments || []).reduce((a, c) => a + (Number(c.payload?.pay) || 0), 0);
@@ -361,7 +363,8 @@ async function events(req, res, phase, wallet, KEY) {
       out.heldCounts = Object.fromEntries(heldCounts(cfg, hrows, wallet));
       const movable = new Set([...roleKeys(cfg, "burn"), ...roleKeys(cfg, "vault")]);
       out.balances = Object.fromEntries(holdings.filter((h) => h.wallet === wallet && movable.has(h.key) && h.balance > 0).map((h) => [h.key, h.balance]));
-      const ex = await excludedOf(wallet);
+      const prior = await priorOf(wallet);
+      const ex = await excludedOf(wallet, prior);
       // pending editions can be committed to burn/vault too: they add to the balance, shown apart
       const pend = await pendingOf(wallet);
       out.pendingBalances = {};
@@ -371,6 +374,22 @@ async function events(req, res, phase, wallet, KEY) {
         for (const r of ["burn", "vault"]) for (const k of ex[r]) if (!roleKeys(cfg, r === "burn" ? "vault" : "burn").includes(k) || ex[r === "burn" ? "vault" : "burn"].has(k)) { delete out.balances[k]; delete out.pendingBalances[k]; }
         out.held = out.held.filter((k) => !ex.hold.has(k));
         for (const k of ex.hold) delete out.heldCounts[k];
+      }
+      // Resets this collector can buy: what each gives back (their inserts from that night that aren't still
+      // excluded by another), their burn claims there, and the claims each step allows with them.
+      if ((cfg.resets || []).length) {
+        const pcs = await priorCfgsOf(), burnable = new Set(roleKeys(cfg, "burn"));
+        const bal = (k) => holdings.filter((h) => h.wallet === wallet && h.key === k).reduce((a, h) => a + h.balance, 0) + (pend.get(k) || 0);
+        out.resetBalances = {}; out.resetPending = {};
+        out.resets = cfg.resets.map((r) => {
+          const pp = prior[r.from], pc = pcs[r.from];
+          const base = pp && pc ? burnClaims(pc, cleanPayload(pp)) : 0;
+          const others = excludedFor({ ...cfg, exclude: cfg.exclude.filter((x) => x.from !== r.from) }, prior).burn;
+          const unlocks = pp ? [...new Set((pp.burn || []).map((x) => x.key))].filter((k) => burnable.has(k) && !others.has(k)) : [];
+          for (const k of [...r.keys, ...unlocks]) { const n = bal(k); if (n > 0) { out.resetBalances[k] = n; if (pend.get(k)) out.resetPending[k] = pend.get(k); } }
+          return { from: r.from, name: pc ? pc.name : r.from, perStep: r.perStep, keys: r.keys.map(card), base, entered: !!pp,
+            unlocks: unlocks.map(card), caps: [1, 2, 3, 4, 5].map((st) => resetCap(base, st)) };
+        });
       }
       out.entry = mine.commitment || null;
       if (out.entry) {
@@ -405,7 +424,9 @@ async function events(req, res, phase, wallet, KEY) {
   const pend = await pendingOf(wallet);
   const live = TEST_MODE ? { get: () => 999 } : new Map([...new Set([...onChain.keys(), ...pend.keys()])].map((k) => [k, (onChain.get(k) || 0) + (pend.get(k) || 0)]));
   splitPending(payload, TEST_MODE ? new Map([...payload.burn, ...payload.vault].map((x) => [x.key, 999])) : onChain);
-  const problems = checkEntry(cfg, payload, held, live, heldN, await excludedOf(wallet));
+  const prior = await priorOf(wallet);
+  const plan = resetPlan(cfg, payload, prior, (cfg.resets || []).length ? await priorCfgsOf() : {});
+  const problems = checkEntry(cfg, payload, held, live, heldN, await excludedOf(wallet, prior, plan && !plan.problems.length ? plan.from : null), plan);
   if (problems.length) return res.status(422).json({ error: problems[0], problems });
   const payCap = payload.pay && cfg.pay && cfg.pay.maxTotal !== null && cfg.pay.maxTotal !== undefined ? cfg.pay.maxTotal : null;
   if (payCap !== null) {
@@ -416,12 +437,12 @@ async function events(req, res, phase, wallet, KEY) {
   if (!b.signature) {
     const issuedAt = new Date().toISOString();
     const o = entryClaims(cfg, payload);
-    return res.status(200).json({ issuedAt, message: entryMessage(cfg, wallet, payload, names, issuedAt), claims: o.claims, entries: o.entries,
+    return res.status(200).json({ issuedAt, message: entryMessage(cfg, wallet, payload, names, issuedAt, plan), claims: o.claims, entries: o.entries,
       ...(payload.pay ? { pay: { editions: payload.pay, amount: payTotal(cfg.pay.cost, payload.pay), currency: cfg.pay.currency } } : {}) });
   }
   const age = Date.now() - Date.parse(b.issuedAt);
   if (!(age >= -60000 && age <= SIGN_MAX_AGE_MS)) return res.status(400).json({ error: "that signature request expired; review and sign again" });
-  const message = entryMessage(cfg, wallet, payload, names, b.issuedAt);
+  const message = entryMessage(cfg, wallet, payload, names, b.issuedAt, plan);
   if (signerOf(message, b.signature) !== wallet) return res.status(400).json({ error: "signature does not match your wallet" });
   // The store checks the first-come, first-served total again inside its lock, so two entries can't both take the last.
   const r = await store("put_commitment", { phase: stored, wallet, username: profile.username, payload, signature: b.signature, message, index: null,

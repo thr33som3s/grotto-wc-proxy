@@ -254,6 +254,33 @@ function cleanEvent(c, now = Date.now()) {
     from: String((x == null ? void 0 : x.from) || "").toLowerCase(),
     roles: (Array.isArray(x == null ? void 0 : x.roles) ? x.roles : ["burn"]).filter((r) => ROLES.includes(r))
   })).filter((x) => ID_RE.test(x.from) && x.from !== id && x.roles.length);
+  const tokenKeys = new Set(out.tokens.map((t) => t.key)), resetSeen = /* @__PURE__ */ new Set(), resetFrom = /* @__PURE__ */ new Set();
+  out.resets = [];
+  for (const x of Array.isArray(c == null ? void 0 : c.resets) ? c.resets : []) {
+    const from = String((x == null ? void 0 : x.from) || "").toLowerCase();
+    const keys = [...new Set((Array.isArray(x == null ? void 0 : x.keys) ? x.keys : []).map(String))].filter((k) => /^[a-z0-9]+:\d+$/.test(k));
+    const r = { from, keys, perStep: whole(x == null ? void 0 : x.perStep, 1, 1) };
+    if (!out.exclude.some((e) => e.from === from && e.roles.includes("burn"))) {
+      problems.push(`a reset has to reset a 3v3nt ticked under earlier burns (${from || "none chosen"})`);
+      continue;
+    }
+    if (resetFrom.has(from)) {
+      problems.push(`there's already a reset for ${from}`);
+      continue;
+    }
+    if (!keys.length) {
+      problems.push(`choose the painting(s) that reset ${from}`);
+      continue;
+    }
+    const both = keys.find((k) => tokenKeys.has(k) || resetSeen.has(k));
+    if (both) {
+      problems.push(`${both} can't be a reset painting and ${tokenKeys.has(both) ? "a token in this 3v3nt" : "in another reset"} too`);
+      continue;
+    }
+    keys.forEach((k) => resetSeen.add(k));
+    resetFrom.add(from);
+    out.resets.push(r);
+  }
   if (out.status === "published") {
     if (!out.name) problems.push("give the 3v3nt a name before publishing");
     if (out.pay.enabled && (!out.pay.cost || !out.pay.currency)) problems.push("the pay option needs a cost per edition and a currency");
@@ -276,7 +303,7 @@ function ruleBuckets(cfg, role) {
 const unitWord = (m, unit) => m === 1 ? unit === "entries" ? "entry" : "claim" : unit;
 const ruleText = (r) => `${r.n} \u2192 ${r.m} ${unitWord(r.m, r.unit)}` + (r.maxIn !== null && r.maxIn !== void 0 ? ` \xB7 at most ${r.maxIn} in` : "") + (r.maxOut !== null && r.maxOut !== void 0 ? ` \xB7 at most ${r.maxOut} ${r.unit}` : "");
 const roleKeys = (cfg, role) => cfg.tokens.filter((t) => t.role === role).map((t) => t.key);
-const eventCollections = (cfg) => [...new Set(cfg.tokens.map((t) => t.key.split(":")[0]))];
+const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t.key), ...(cfg.resets || []).flatMap((r) => r.keys)].map((k) => k.split(":")[0]))];
 const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 function eventWindow(cfg, now = Date.now(), testMode = false) {
   const o = Date.parse(cfg.window.opens), c = Date.parse(cfg.window.closes);
@@ -325,6 +352,12 @@ function outcome(cfg, p) {
     res.claims += p.pay;
     res.lines.push({ role: "pay", keys: [], label: null, rule: payText(cfg.pay || PAY_DEFAULT), in: p.pay, out: p.pay, unit: "claims", amount: payTotal((cfg.pay || {}).cost, p.pay) });
   }
+  for (const r of cfg.resets || []) {
+    const ls = p.burn.filter((x) => r.keys.includes(x.key));
+    if (!ls.length) continue;
+    const q = ls.reduce((a, x) => a + x.qty, 0), st = q / r.perStep;
+    res.lines.push({ role: "reset", keys: ls.map((x) => x.key), label: `reset ${r.from}`, rule: `${r.perStep} per step` + (Number.isInteger(st) && st >= 1 && st <= 5 ? ` \xB7 ${st} step${st !== 1 ? "s" : ""}: ${RESET_PCT[st] === null ? "no limit" : RESET_PCT[st] + "%"}` : ""), in: q, out: 0, unit: "claims" });
+  }
   for (const role of ROLES) {
     const units = unitsFor(role, p);
     if (!units.size) continue;
@@ -340,22 +373,74 @@ function outcome(cfg, p) {
   }
   return res;
 }
-function excludedFor(cfg, priorEntries) {
+function excludedFor(cfg, priorEntries, resetFrom = null) {
   const out = Object.fromEntries(ROLES.map((r) => [r, /* @__PURE__ */ new Set()]));
   for (const x of cfg.exclude || []) {
     const p = priorEntries[x.from];
     if (!p) continue;
-    for (const r of x.roles) for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key);
+    for (const r of x.roles) {
+      if (r === "burn" && x.from === resetFrom) continue;
+      for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key);
+    }
   }
   return out;
 }
-function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), excluded = null) {
+const resetKeys = (cfg) => new Set((cfg.resets || []).flatMap((r) => r.keys));
+const RESET_PCT = [0, 25, 50, 75, 100, null];
+function burnClaims(cfg, p) {
+  return outcome(cfg, p).lines.filter((l) => l.role === "burn" && l.unit === "claims").reduce((a, l) => a + l.out, 0);
+}
+const resetCap = (base, steps) => steps >= 5 ? null : Math.floor(base * steps / 4);
+function claimsWith(cfg, p, keys) {
+  let c = 0;
+  const units = unitsFor("burn", p);
+  for (const b of ruleBuckets(cfg, "burn")) {
+    if (b.unit !== "claims") continue;
+    for (const k of b.keys) if (keys.has(k)) c += (units.get(k) || 0) * b.m / b.n;
+  }
+  return c;
+}
+function resetPlan(cfg, p, prior, priorCfgs) {
+  const rk = resetKeys(cfg);
+  const lines = p.burn.filter((x) => rk.has(x.key));
+  if (!lines.length) return null;
+  const opts = [...new Set(lines.map((x) => cfg.resets.find((r2) => r2.keys.includes(x.key))))];
+  const plan = { problems: [], unlocked: /* @__PURE__ */ new Set() };
+  if (opts.length > 1) {
+    plan.problems.push("one reset per entry");
+    return plan;
+  }
+  const r = opts[0], qty = lines.reduce((a, x) => a + x.qty, 0);
+  Object.assign(plan, { reset: r, from: r.from, qty, steps: qty / r.perStep });
+  if (!Number.isInteger(plan.steps) || plan.steps < 1 || plan.steps > 5) {
+    plan.problems.push(`the reset for ${r.from} is ${r.perStep} edition${r.perStep !== 1 ? "s" : ""} per step, 1 to 5 steps (${[1, 2, 3, 4, 5].map((n) => n * r.perStep).join(", ")})`);
+    return plan;
+  }
+  const pp = prior[r.from];
+  if (!pp || !priorCfgs[r.from]) {
+    plan.problems.push(`you have no entry in ${r.from} to reset`);
+    return plan;
+  }
+  plan.pct = RESET_PCT[plan.steps];
+  plan.base = burnClaims(priorCfgs[r.from], cleanPayload(pp));
+  plan.cap = resetCap(plan.base, plan.steps);
+  const others = excludedFor(__spreadProps(__spreadValues({}, cfg), { exclude: (cfg.exclude || []).filter((x) => x.from !== r.from) }), prior).burn;
+  for (const it of pp.burn || []) {
+    const k = typeof it === "string" ? it : it.key;
+    if (!others.has(k)) plan.unlocked.add(k);
+  }
+  return plan;
+}
+const resetText = (plan) => `${plan.steps} step${plan.steps !== 1 ? "s" : ""}: ${plan.pct === null ? "no limit" : `${plan.pct}% of your ${plan.base} burn claims in ${plan.from} = up to ${plan.cap} claims`} with the inserts you burned there`;
+function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), excluded = null, plan = null) {
   const out = [];
+  if (plan) out.push(...plan.problems);
   if (excluded) for (const r of ROLES) for (const it of p[r] || []) {
     const k = typeof it === "string" ? it : it.key;
     if (excluded[r].has(k)) out.push(`you used ${k} in an earlier 3v3nt, so it isn't available to you here`);
   }
   const pool = Object.fromEntries(ROLES.map((r) => [r, new Set(roleKeys(cfg, r))]));
+  for (const k of resetKeys(cfg)) pool.burn.add(k);
   const twice = (list, what) => {
     const s = /* @__PURE__ */ new Set();
     for (const k of list) {
@@ -395,6 +480,10 @@ function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), exclu
     else if (pay.maxPer !== null && pay.maxPer !== void 0 && p.pay > pay.maxPer) out.push(`pay for at most ${pay.maxPer} editions`);
   }
   if (!out.length) out.push(...outcome(cfg, p).problems);
+  if (!out.length && plan && plan.cap !== null && plan.cap !== void 0) {
+    const used = claimsWith(cfg, p, plan.unlocked);
+    if (used > plan.cap + 1e-9) out.push(`with ${plan.steps} reset step${plan.steps !== 1 ? "s" : ""} (${plan.pct}%) you can claim up to ${plan.cap} with the inserts you burned in ${plan.from}; this entry claims ${+used.toFixed(2)} with them`);
+  }
   if (!ROLES.some((r) => p[r].length) && !p.pay) out.push("choose at least one token, or editions to pay for");
   return out;
 }
@@ -443,11 +532,12 @@ function pendingNote(p, l) {
   const pend = p[l.role].filter((x) => l.keys.includes(x.key)).reduce((a, x) => a + (x.pending || 0), 0);
   return pend ? ` (${l.in - pend} sent now, ${pend} pending mint: committed, sent once minted)` : "";
 }
-function entryMessage(cfg, wallet, p, names, issuedAt) {
+function entryMessage(cfg, wallet, p, names, issuedAt, plan = null) {
   const nm = (k) => names[k] || k;
   const o = outcome(cfg, p);
-  const verb = { hold: "claimed by holding", cite: "cited", burn: "to burn at 333burn", vault: "to 3vault" };
+  const verb = { hold: "claimed by holding", cite: "cited", burn: "to burn at 333burn", vault: "to 3vault", reset: "reset burn at 333burn" };
   const lines = o.lines.map((l) => l.role === "pay" ? `  commits to pay ${l.amount} ${cfg.pay.currency} for ${l.in} edition${l.in !== 1 ? "s" : ""} (${l.rule}), paid off chain \u2192 ${l.out} ${l.unit}` : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}${l.role === "cite" ? "" : " x" + l.in}${pendingNote(p, l)} [${l.rule}] \u2192 ${l.out} ${l.unit}`);
+  if (plan && plan.reset && !plan.problems.length) lines.unshift(`  reset: ${resetText(plan)}`);
   return `thr33som3s 3v3nt: ${cfg.name}
 entry: final, one per collector
 
@@ -608,7 +698,7 @@ function eventTab_(cfg, d) {
     out.push([who(e.w), e.w, when_(e.at), c.claims, c.entries, c.pending, c.pendingEntries, committed, arrived].concat(payOn ? [e.p.pay || 0, e.p.pay ? payTotal(cfg.pay.cost, e.p.pay) : "0"] : []));
     tot = [tot[0] + c.claims, tot[1] + c.entries, tot[2] + c.pending, tot[3] + c.pendingEntries, tot[4] + committed, tot[5] + arrived, tot[6] + (e.p.pay || 0)];
     outcome(cfg, e.p).lines.forEach(function(l) {
-      var dest = l.role === "burn" ? "333burn" : l.role === "vault" ? "3vault" : null;
+      var dest = l.role === "burn" || l.role === "reset" ? "333burn" : l.role === "vault" ? "3vault" : null;
       var arr = dest ? l.keys.reduce(function(a, k) {
         return a + (c.arrived[k + ">" + dest] || 0);
       }, 0) : "";
@@ -618,7 +708,7 @@ function eventTab_(cfg, d) {
       detail.push([
         who(e.w),
         e.w,
-        { hold: "holder", burn: "burn", vault: "vault", cite: "cite", pay: "pay" }[l.role],
+        { hold: "holder", burn: "burn", vault: "vault", cite: "cite", pay: "pay", reset: "reset burn" }[l.role],
         l.role === "pay" ? "editions committed to pay" : (l.label ? l.label + ": " : "") + l.keys.map(nm).join(" | "),
         l.role === "cite" ? l.keys.length : l.in,
         l.rule,

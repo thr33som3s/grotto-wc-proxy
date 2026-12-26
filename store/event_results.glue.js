@@ -91,10 +91,10 @@ function eventTab_(cfg, d) {
       .concat(payOn ? [e.p.pay || 0, e.p.pay ? payTotal(cfg.pay.cost, e.p.pay) : "0"] : []));
     tot = [tot[0] + c.claims, tot[1] + c.entries, tot[2] + c.pending, tot[3] + c.pendingEntries, tot[4] + committed, tot[5] + arrived, tot[6] + (e.p.pay || 0)];
     outcome(cfg, e.p).lines.forEach(function (l) {
-      var dest = l.role === "burn" ? "333burn" : l.role === "vault" ? "3vault" : null;
+      var dest = l.role === "burn" || l.role === "reset" ? "333burn" : l.role === "vault" ? "3vault" : null;
       var arr = dest ? l.keys.reduce(function (a, k) { return a + (c.arrived[k + ">" + dest] || 0); }, 0) : "";
       var txs = dest ? l.keys.map(function (k) { return (sent[k + ">" + dest] || { txs: [] }).txs.join(" "); }).filter(Boolean).join(" ") : "";
-      detail.push([who(e.w), e.w, { hold: "holder", burn: "burn", vault: "vault", cite: "cite", pay: "pay" }[l.role],
+      detail.push([who(e.w), e.w, { hold: "holder", burn: "burn", vault: "vault", cite: "cite", pay: "pay", reset: "reset burn" }[l.role],
         l.role === "pay" ? "editions committed to pay" : (l.label ? l.label + ": " : "") + l.keys.map(nm).join(" | "), l.role === "cite" ? l.keys.length : l.in, l.rule, l.out, l.unit, arr, txs]
         .concat(payOn ? [l.role === "pay" ? l.amount : ""] : []));
     });

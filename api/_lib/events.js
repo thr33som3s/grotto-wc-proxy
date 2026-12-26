@@ -128,6 +128,25 @@ export function cleanEvent(c, now = Date.now()) {
   // the same roles here. Looked up live, per collector, when they open or enter this 3v3nt.
   out.exclude = (Array.isArray(c?.exclude) ? c.exclude : []).map((x) => ({ from: String(x?.from || "").toLowerCase(),
     roles: (Array.isArray(x?.roles) ? x.roles : ["burn"]).filter((r) => ROLES.includes(r)) })).filter((x) => ID_RE.test(x.from) && x.from !== id && x.roles.length);
+  // Resets (thr33s's, X-Mas night 4 on): burning a reset painting gives back, for this 3v3nt only, the inserts a
+  // collector burned in one earlier night. [{ from, keys, perStep }]: `perStep` editions of `keys` (any mix) make one
+  // step; steps 1–4 allow claims with those inserts up to 25/50/75/100% of the burn claims made that night, 5 steps
+  // have no limit. One reset per entry. A reset can only reset a night ticked under earlier burns (role burn), and
+  // its paintings can't also be tokens in this 3v3nt or in another reset here.
+  const tokenKeys = new Set(out.tokens.map((t) => t.key)), resetSeen = new Set(), resetFrom = new Set();
+  out.resets = [];
+  for (const x of Array.isArray(c?.resets) ? c.resets : []) {
+    const from = String(x?.from || "").toLowerCase();
+    const keys = [...new Set((Array.isArray(x?.keys) ? x.keys : []).map(String))].filter((k) => /^[a-z0-9]+:\d+$/.test(k));
+    const r = { from, keys, perStep: whole(x?.perStep, 1, 1) };
+    if (!out.exclude.some((e) => e.from === from && e.roles.includes("burn"))) { problems.push(`a reset has to reset a 3v3nt ticked under earlier burns (${from || "none chosen"})`); continue; }
+    if (resetFrom.has(from)) { problems.push(`there's already a reset for ${from}`); continue; }
+    if (!keys.length) { problems.push(`choose the painting(s) that reset ${from}`); continue; }
+    const both = keys.find((k) => tokenKeys.has(k) || resetSeen.has(k));
+    if (both) { problems.push(`${both} can't be a reset painting and ${tokenKeys.has(both) ? "a token in this 3v3nt" : "in another reset"} too`); continue; }
+    keys.forEach((k) => resetSeen.add(k)); resetFrom.add(from);
+    out.resets.push(r);
+  }
   if (out.status === "published") {
     if (!out.name) problems.push("give the 3v3nt a name before publishing");
     if (out.pay.enabled && (!out.pay.cost || !out.pay.currency)) problems.push("the pay option needs a cost per edition and a currency");
@@ -151,7 +170,7 @@ export const ruleText = (r) => `${r.n} → ${r.m} ${unitWord(r.m, r.unit)}`
   + (r.maxIn !== null && r.maxIn !== undefined ? ` · at most ${r.maxIn} in` : "") + (r.maxOut !== null && r.maxOut !== undefined ? ` · at most ${r.maxOut} ${r.unit}` : "");
 
 export const roleKeys = (cfg, role) => cfg.tokens.filter((t) => t.role === role).map((t) => t.key);
-export const eventCollections = (cfg) => [...new Set(cfg.tokens.map((t) => t.key.split(":")[0]))];
+export const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t.key), ...(cfg.resets || []).flatMap((r) => r.keys)].map((k) => k.split(":")[0]))];
 
 export const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 export function eventWindow(cfg, now = Date.now(), testMode = false) {
@@ -208,6 +227,11 @@ export function outcome(cfg, p) {
     res.claims += p.pay;
     res.lines.push({ role: "pay", keys: [], label: null, rule: payText(cfg.pay || PAY_DEFAULT), in: p.pay, out: p.pay, unit: "claims", amount: payTotal((cfg.pay || {}).cost, p.pay) });
   }
+  for (const r of cfg.resets || []) {   // the reset burn earns nothing itself; it gives back inserts (resetPlan)
+    const ls = p.burn.filter((x) => r.keys.includes(x.key)); if (!ls.length) continue;
+    const q = ls.reduce((a, x) => a + x.qty, 0), st = q / r.perStep;
+    res.lines.push({ role: "reset", keys: ls.map((x) => x.key), label: `reset ${r.from}`, rule: `${r.perStep} per step` + (Number.isInteger(st) && st >= 1 && st <= 5 ? ` · ${st} step${st !== 1 ? "s" : ""}: ${RESET_PCT[st] === null ? "no limit" : RESET_PCT[st] + "%"}` : ""), in: q, out: 0, unit: "claims" });
+  }
   for (const role of ROLES) {
     const units = unitsFor(role, p);
     if (!units.size) continue;
@@ -225,22 +249,64 @@ export function outcome(cfg, p) {
 }
 
 // From a collector's entries in earlier 3v3nts, the pieces they may not use here: { role: Set(keys) }.
-export function excludedFor(cfg, priorEntries) {
+// resetFrom: the night a reset gives back (its burns aren't excluded here; the same piece used in another night still is).
+export function excludedFor(cfg, priorEntries, resetFrom = null) {
   const out = Object.fromEntries(ROLES.map((r) => [r, new Set()]));
   for (const x of cfg.exclude || []) {
     const p = priorEntries[x.from]; if (!p) continue;
-    for (const r of x.roles) for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key);
+    for (const r of x.roles) { if (r === "burn" && x.from === resetFrom) continue; for (const it of p[r] || []) out[r].add(typeof it === "string" ? it : it.key); }
   }
   return out;
 }
+export const resetKeys = (cfg) => new Set((cfg.resets || []).flatMap((r) => r.keys));
+export const RESET_PCT = [0, 25, 50, 75, 100, null];   // by steps; 5 steps: no limit
+// The burn claims (not pay, not entries) an entry made, by that 3v3nt's own rules: what a reset's percentage is of.
+export function burnClaims(cfg, p) { return outcome(cfg, p).lines.filter((l) => l.role === "burn" && l.unit === "claims").reduce((a, l) => a + l.out, 0); }
+export const resetCap = (base, steps) => (steps >= 5 ? null : Math.floor((base * steps) / 4));
+// Claims an entry makes with the given inserts, by this 3v3nt's burn rules, counted exactly (a group of 3 → 1 counts
+// each insert as 1/3 of a claim), so a cap can't be slipped past by mixing in fresh inserts.
+export function claimsWith(cfg, p, keys) {
+  let c = 0;
+  const units = unitsFor("burn", p);
+  for (const b of ruleBuckets(cfg, "burn")) { if (b.unit !== "claims") continue; for (const k of b.keys) if (keys.has(k)) c += ((units.get(k) || 0) * b.m) / b.n; }
+  return c;
+}
+// The reset in an entry, if any: { reset, from, qty, steps, pct, base, cap, unlocked: Set, problems }.
+// prior: this collector's payloads in earlier 3v3nts by id; priorCfgs: those 3v3nts' configs by id.
+export function resetPlan(cfg, p, prior, priorCfgs) {
+  const rk = resetKeys(cfg);
+  const lines = p.burn.filter((x) => rk.has(x.key));
+  if (!lines.length) return null;
+  const opts = [...new Set(lines.map((x) => cfg.resets.find((r) => r.keys.includes(x.key))))];
+  const plan = { problems: [], unlocked: new Set() };
+  if (opts.length > 1) { plan.problems.push("one reset per entry"); return plan; }
+  const r = opts[0], qty = lines.reduce((a, x) => a + x.qty, 0);
+  Object.assign(plan, { reset: r, from: r.from, qty, steps: qty / r.perStep });
+  if (!Number.isInteger(plan.steps) || plan.steps < 1 || plan.steps > 5) {
+    plan.problems.push(`the reset for ${r.from} is ${r.perStep} edition${r.perStep !== 1 ? "s" : ""} per step, 1 to 5 steps (${[1, 2, 3, 4, 5].map((n) => n * r.perStep).join(", ")})`);
+    return plan;
+  }
+  const pp = prior[r.from];
+  if (!pp || !priorCfgs[r.from]) { plan.problems.push(`you have no entry in ${r.from} to reset`); return plan; }
+  plan.pct = RESET_PCT[plan.steps];
+  plan.base = burnClaims(priorCfgs[r.from], cleanPayload(pp));
+  plan.cap = resetCap(plan.base, plan.steps);
+  // What comes back: what they burned that night, unless another excluded night also has it.
+  const others = excludedFor({ ...cfg, exclude: (cfg.exclude || []).filter((x) => x.from !== r.from) }, prior).burn;
+  for (const it of pp.burn || []) { const k = typeof it === "string" ? it : it.key; if (!others.has(k)) plan.unlocked.add(k); }
+  return plan;
+}
+export const resetText = (plan) => `${plan.steps} step${plan.steps !== 1 ? "s" : ""}: ${plan.pct === null ? "no limit" : `${plan.pct}% of your ${plan.base} burn claims in ${plan.from} = up to ${plan.cap} claims`} with the inserts you burned there`;
 // held: Set of holder tokens this wallet qualifies with (snapshot or now); live: Map key -> balance now.
-export function checkEntry(cfg, p, held, live, heldN = new Map(), excluded = null) {
+export function checkEntry(cfg, p, held, live, heldN = new Map(), excluded = null, plan = null) {
   const out = [];
+  if (plan) out.push(...plan.problems);
   if (excluded) for (const r of ROLES) for (const it of p[r] || []) {
     const k = typeof it === "string" ? it : it.key;
     if (excluded[r].has(k)) out.push(`you used ${k} in an earlier 3v3nt, so it isn't available to you here`);
   }
   const pool = Object.fromEntries(ROLES.map((r) => [r, new Set(roleKeys(cfg, r))]));
+  for (const k of resetKeys(cfg)) pool.burn.add(k);   // reset paintings are burned too
   const twice = (list, what) => { const s = new Set(); for (const k of list) { if (s.has(k)) out.push(`${k} is ${what} twice`); s.add(k); } };
   for (const x of p.hold) {
     if (!pool.hold.has(x.key)) out.push(`${x.key} isn't a holder token in this 3v3nt`);
@@ -268,6 +334,10 @@ export function checkEntry(cfg, p, held, live, heldN = new Map(), excluded = nul
     else if (pay.maxPer !== null && pay.maxPer !== undefined && p.pay > pay.maxPer) out.push(`pay for at most ${pay.maxPer} editions`);
   }
   if (!out.length) out.push(...outcome(cfg, p).problems);
+  if (!out.length && plan && plan.cap !== null && plan.cap !== undefined) {
+    const used = claimsWith(cfg, p, plan.unlocked);
+    if (used > plan.cap + 1e-9) out.push(`with ${plan.steps} reset step${plan.steps !== 1 ? "s" : ""} (${plan.pct}%) you can claim up to ${plan.cap} with the inserts you burned in ${plan.from}; this entry claims ${+used.toFixed(2)} with them`);
+  }
   if (!ROLES.some((r) => p[r].length) && !p.pay) out.push("choose at least one token, or editions to pay for");
   return out;
 }
@@ -323,14 +393,15 @@ function pendingNote(p, l) {
   const pend = p[l.role].filter((x) => l.keys.includes(x.key)).reduce((a, x) => a + (x.pending || 0), 0);
   return pend ? ` (${l.in - pend} sent now, ${pend} pending mint: committed, sent once minted)` : "";
 }
-export function entryMessage(cfg, wallet, p, names, issuedAt) {
+export function entryMessage(cfg, wallet, p, names, issuedAt, plan = null) {
   const nm = (k) => names[k] || k;
   const o = outcome(cfg, p);
-  const verb = { hold: "claimed by holding", cite: "cited", burn: "to burn at 333burn", vault: "to 3vault" };
+  const verb = { hold: "claimed by holding", cite: "cited", burn: "to burn at 333burn", vault: "to 3vault", reset: "reset burn at 333burn" };
   const lines = o.lines.map((l) => l.role === "pay"
     ? `  commits to pay ${l.amount} ${cfg.pay.currency} for ${l.in} edition${l.in !== 1 ? "s" : ""} (${l.rule}), paid off chain → ${l.out} ${l.unit}`
     : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}`
     + `${l.role === "cite" ? "" : " x" + l.in}${pendingNote(p, l)} [${l.rule}] → ${l.out} ${l.unit}`);
+  if (plan && plan.reset && !plan.problems.length) lines.unshift(`  reset: ${resetText(plan)}`);
   return `thr33som3s 3v3nt: ${cfg.name}\nentry: final, one per collector\n\nwallet: ${wallet}\nsigned: ${issuedAt}\n\n${lines.join("\n")}\n\n`
     + `if everything sent arrives by the close: ${o.claims} claim${o.claims !== 1 ? "s" : ""}, ${o.entries} entr${o.entries !== 1 ? "ies" : "y"} on the wheel\n\nSigning is free and moves nothing now.`;
 }

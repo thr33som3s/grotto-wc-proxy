@@ -391,3 +391,81 @@ test("handler: night 3 set up in build3r excludes nights 1 and 2 per collector; 
   assert.equal((await enter(Wa, Aa, "xm3-n3", [{ key: "univ3rs3:13", qty: 3 }])).code, 201);
   assert.equal((await enter(Wb, Ab, "xm3-n3", [{ key: "univ3rs3:12", qty: 3 }])).code, 201, "B can burn #12, which only A used");
 });
+
+test("reset: cleaned; must reset a ticked night; paintings can't double as tokens or sit in two resets", async () => {
+  const { cleanEvent } = await import("../api/_lib/events.js");
+  const base = { id: "rz-n4", name: "n4", tokens: [{ key: "univ3rs3:21", role: "burn" }], exclude: [{ from: "rz-n1", roles: ["burn"] }] };
+  let r = cleanEvent({ ...base, resets: [{ from: "rz-n1", keys: ["univ3rs3:81", "univ3rs3:81", "bad"], perStep: "3" }] });
+  assert.deepEqual(r.problems, []); assert.deepEqual(r.config.resets, [{ from: "rz-n1", keys: ["univ3rs3:81"], perStep: 3 }]);
+  r = cleanEvent({ ...base, resets: [{ from: "rz-n2", keys: ["univ3rs3:81"] }] }); assert.match(r.problems[0], /ticked under earlier burns/);
+  r = cleanEvent({ ...base, resets: [{ from: "rz-n1", keys: ["univ3rs3:21"] }] }); assert.match(r.problems[0], /can't be a reset painting and a token/);
+  r = cleanEvent({ ...base, exclude: [...base.exclude, { from: "rz-n2", roles: ["burn"] }], resets: [{ from: "rz-n1", keys: ["univ3rs3:81"] }, { from: "rz-n2", keys: ["univ3rs3:81"] }] });
+  assert.match(r.problems[0], /in another reset/);
+  r = cleanEvent({ ...base, resets: [{ from: "rz-n1", keys: ["univ3rs3:81"] }, { from: "rz-n1", keys: ["univ3rs3:82"] }] }); assert.match(r.problems[0], /already a reset/);
+  r = cleanEvent({ ...base, resets: [{ from: "rz-n1", keys: [] }] }); assert.match(r.problems[0], /choose the painting/);
+  assert.equal(cleanEvent({ ...base, resets: [{ from: "rz-n1", keys: ["univ3rs3:81"], perStep: 0 }] }).config.resets[0].perStep, 1);
+});
+
+test("handler: night 4 resets give back each collector's own night 1 inserts, capped by steps of their night 1 burn claims (pay not counted)", async () => {
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  const ins = ["univ3rs3:21", "univ3rs3:22", "univ3rs3:23", "univ3rs3:24"], S8 = ["univ3rs3:81", "univ3rs3:82"], S9 = "univ3rs3:91";
+  const base = { status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" }, tokens: ins.map((key) => ({ key, role: "burn" })),
+    rules: [{ role: "burn", scope: "group", keys: ins, n: 3, m: 1, unit: "claims" }], pay: { enabled: true, cost: "5", currency: "USD" } };
+  const n4 = { ...base, id: "rz4-n4", name: "n4", exclude: [{ from: "rz4-n2", roles: ["burn"] }, { from: "rz4-n1", roles: ["burn"] }],
+    resets: [{ from: "rz4-n1", keys: S8, perStep: 1 }, { from: "rz4-n2", keys: [S9], perStep: 2 }] };
+  for (const c of [{ ...base, id: "rz4-n1", name: "n1" }, { ...base, id: "rz4-n2", name: "n2", exclude: [{ from: "rz4-n1", roles: ["burn"] }] }, n4])
+    assert.equal((await call("POST", {}, { phase: "build3r", config: c }, ARTIST)).code, 200);
+  assert.deepEqual((await call("GET", { phase: "events", all: "1" }, null, ARTIST)).j.events.find((c) => c.id === "rz4-n4").resets, n4.resets);
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const W = () => { const w = ethers.Wallet.createRandom(); return { w, a: w.address.toLowerCase() }; };
+  const A = W(), B = W(), C = W(), D = W(), E = W();
+  const give = (a, k, n) => [k.split(":")[0], k.split(":")[1], a, String(n)];
+  sheets.holdings = [...sheets.holdings, ...[A, B, C, D, E].flatMap(({ a }) => [...ins.map((k) => give(a, k, 99)), give(a, S8[0], 5), give(a, S8[1], 5), give(a, S9, 10)])];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const enter = async ({ w, a }, id, body) => { const prep = await call("POST", {}, { phase: "event", id, ...body }, a); if (prep.code !== 200) return prep;
+    const r = await call("POST", {}, { phase: "event", id, ...body, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); r.message = prep.j.message; return r; };
+  const prep = ({ a }, body) => call("POST", {}, { phase: "event", id: "rz4-n4", ...body }, a);
+  // night 1: A, C, D, E burn #21 x30 + #22 x30 = 20 burn claims, and pay for 10 (not counted); night 2: A burns #23 x3 = 1 claim
+  for (const X of [A, C, D, E]) assert.equal((await enter(X, "rz4-n1", { burn: [{ key: ins[0], qty: 30 }, { key: ins[1], qty: 30 }], pay: 10 })).code, 201);
+  assert.equal((await enter(A, "rz4-n2", { burn: [{ key: ins[2], qty: 3 }] })).code, 201);
+
+  // what A sees on night 4
+  const g = (await call("GET", { phase: "event", id: "rz4-n4" }, null, A.a)).j;
+  assert.deepEqual(Object.keys(g.balances).sort(), [ins[3]], "#21-23 hidden until a reset");
+  const [r1, r2] = g.resets;
+  assert.equal(r1.from, "rz4-n1"); assert.equal(r1.name, "n1"); assert.equal(r1.base, 20, "burn claims only: the 10 paid don't count"); assert.equal(r1.perStep, 1);
+  assert.deepEqual(r1.unlocks.map((c) => c.key).sort(), [ins[0], ins[1]]); assert.deepEqual(r1.caps, [5, 10, 15, 20, null]);
+  assert.deepEqual(r1.keys.map((c) => c.key), S8);
+  assert.equal(r2.base, 1); assert.deepEqual(r2.unlocks.map((c) => c.key), [ins[2]]); assert.deepEqual(r2.caps, [0, 0, 0, 1, null]);
+  assert.equal(g.resetBalances[ins[0]], 99); assert.equal(g.resetBalances[S8[0]], 5); assert.equal(g.resetBalances[S9], 10);
+  // B never entered night 1: nothing to give back
+  const gb = (await call("GET", { phase: "event", id: "rz4-n4" }, null, B.a)).j;
+  assert.equal(gb.resets[0].entered, false); assert.equal(gb.resets[0].base, 0); assert.deepEqual(gb.resets[0].unlocks, []);
+  assert.match((await prep(B, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 3 }] })).j.error, /no entry in rz4-n1 to reset/);
+
+  // refusals
+  assert.match((await prep(A, { burn: [{ key: ins[0], qty: 3 }] })).j.error, /used univ3rs3:21 in an earlier 3v3nt/, "no reset: still excluded");
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 18 }] })).j.error, /up to 5 with the inserts you burned in rz4-n1; this entry claims 6/);
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 16 }, { key: ins[3], qty: 2 }] })).j.error, /claims 5.33/, "mixing fresh inserts can't slip past the cap");
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[2], qty: 3 }] })).j.error, /used univ3rs3:23 in an earlier 3v3nt/, "a night 1 reset doesn't give back night 2");
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 5 }, { key: S8[1], qty: 1 }, { key: ins[0], qty: 3 }] })).j.error, /1 edition per step, 1 to 5 steps \(1, 2, 3, 4, 5\)/);
+  assert.match((await prep(A, { burn: [{ key: S9, qty: 3 }, { key: ins[2], qty: 3 }] })).j.error, /2 editions per step, 1 to 5 steps \(2, 4, 6, 8, 10\)/);
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: S9, qty: 2 }, { key: ins[3], qty: 3 }] })).j.error, /one reset per entry/);
+  assert.match((await prep(A, { burn: [{ key: S9, qty: 2 }, { key: ins[2], qty: 3 }] })).j.error, /up to 0 with the inserts you burned in rz4-n2/, "1 claim x 25% rounds down to 0");
+
+  // A: 1 step (25% = 5 claims): exactly 5 with night 1 inserts, plus fresh #24 uncapped, plus pay; the message spells it out
+  const ok = await enter(A, "rz4-n4", { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 9 }, { key: ins[1], qty: 6 }, { key: ins[3], qty: 30 }], pay: 3 });
+  assert.equal(ok.code, 201, JSON.stringify(ok.j));
+  assert.match(ok.message, /reset: 1 step: 25% of your 20 burn claims in rz4-n1 = up to 5 claims with the inserts you burned there/);
+  assert.match(ok.message, /reset burn at 333burn: reset rz4-n1 \(.*\) x1 \[1 per step · 1 step: 25%\] → 0 claims/);
+  assert.match(ok.message, /if everything sent arrives by the close: 18 claims/, "5 reset + 10 fresh + 3 paid");
+  // C: 4 steps from two paintings (100% = 20); D: 5 steps (no limit) claims 30 with night 1 inserts
+  assert.equal((await enter(C, "rz4-n4", { burn: [{ key: S8[0], qty: 2 }, { key: S8[1], qty: 2 }, { key: ins[0], qty: 60 }] })).code, 201);
+  assert.match((await prep(E, { burn: [{ key: S8[0], qty: 4 }, { key: ins[0], qty: 63 }] })).j.error, /up to 20 /);
+  const d5 = await enter(D, "rz4-n4", { burn: [{ key: S8[0], qty: 5 }, { key: ins[0], qty: 90 }] });
+  assert.equal(d5.code, 201); assert.match(d5.message, /5 steps: no limit with the inserts you burned there/);
+  // the reset paintings go to 333burn with the rest: they're in what A has to send
+  const ga = (await call("GET", { phase: "event", id: "rz4-n4" }, null, A.a)).j;
+  assert.deepEqual(ga.entry.payload.burn.map((x) => x.key), [S8[0], ins[0], ins[1], ins[3]]);
+  assert.equal(ga.confirmed.pending, 15, "15 burn claims wait on arrival; the 3 paid count now");
+});
