@@ -362,3 +362,32 @@ test("handler: night 2 hides and refuses the pieces each collector burned in nig
   assert.equal((await enter(Wa, Aa, "xmas-n2", [{ key: "univ3rs3:2", qty: 3 }])).code, 201, "A can burn other inserts");
   assert.equal((await enter(Wb, Ab, "xmas-n2", [{ key: "univ3rs3:1", qty: 3 }])).code, 201, "B can burn #1");
 });
+
+test("handler: night 3 set up in build3r excludes nights 1 and 2 per collector; the list returns both; each collector only loses their own", async () => {
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  const keys = ["univ3rs3:11", "univ3rs3:12", "univ3rs3:13", "univ3rs3:14"];
+  const base = { status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" }, tokens: keys.map((key) => ({ key, role: "burn" })),
+    rules: [{ role: "burn", scope: "group", keys, n: 3, m: 1, unit: "claims" }] };
+  const ex3 = [{ from: "xm3-n2", roles: ["burn"] }, { from: "xm3-n1", roles: ["burn"] }];   // as build3r v64 sends it: newest first
+  for (const [id, exclude] of [["xm3-n1", []], ["xm3-n2", [{ from: "xm3-n1", roles: ["burn"] }]], ["xm3-n3", ex3]])
+    assert.equal((await call("POST", {}, { phase: "build3r", config: { ...base, id, name: id, exclude } }, ARTIST)).code, 200);
+  const listed = (await call("GET", { phase: "events", all: "1" }, null, ARTIST)).j.events.find((c) => c.id === "xm3-n3");
+  assert.deepEqual(listed.exclude, ex3, "build3r gets both back when it reopens night 3");
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const Wa = ethers.Wallet.createRandom(), Aa = Wa.address.toLowerCase(), Wb = ethers.Wallet.createRandom(), Ab = Wb.address.toLowerCase();
+  sheets.holdings = [...sheets.holdings, ...keys.flatMap((k) => [[k.split(":")[0], k.split(":")[1], Aa, "9"], [k.split(":")[0], k.split(":")[1], Ab, "9"]])];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const enter = async (w, a, id, burn) => { const prep = await call("POST", {}, { phase: "event", id, burn }, a); if (prep.code !== 200) return prep;
+    return call("POST", {}, { phase: "event", id, burn, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); };
+  assert.equal((await enter(Wa, Aa, "xm3-n1", [{ key: "univ3rs3:11", qty: 3 }])).code, 201);                                   // A: #11 on night 1
+  assert.equal((await enter(Wa, Aa, "xm3-n2", [{ key: "univ3rs3:12", qty: 3 }])).code, 201);                                   // A: #12 on night 2
+  assert.equal((await enter(Wb, Ab, "xm3-n2", [{ key: "univ3rs3:11", qty: 2 }, { key: "univ3rs3:13", qty: 1 }])).code, 201);  // B: #11 and #13 on night 2
+  const ga = (await call("GET", { phase: "event", id: "xm3-n3" }, null, Aa)).j, gb = (await call("GET", { phase: "event", id: "xm3-n3" }, null, Ab)).j;
+  assert.deepEqual(Object.keys(ga.balances).sort(), ["univ3rs3:13", "univ3rs3:14"], "A loses #11 (night 1) and #12 (night 2)");
+  assert.deepEqual(ga.excluded.burn.slice().sort(), ["univ3rs3:11", "univ3rs3:12"]);
+  assert.deepEqual(Object.keys(gb.balances).sort(), ["univ3rs3:12", "univ3rs3:14"], "B loses only #11 and #13, its own night 2 burns");
+  const no = await call("POST", {}, { phase: "event", id: "xm3-n3", burn: [{ key: "univ3rs3:12", qty: 1 }, { key: "univ3rs3:14", qty: 2 }] }, Aa);
+  assert.equal(no.code, 422); assert.match(no.j.error, /used univ3rs3:12 in an earlier 3v3nt/);
+  assert.equal((await enter(Wa, Aa, "xm3-n3", [{ key: "univ3rs3:13", qty: 3 }])).code, 201);
+  assert.equal((await enter(Wb, Ab, "xm3-n3", [{ key: "univ3rs3:12", qty: 3 }])).code, 201, "B can burn #12, which only A used");
+});
