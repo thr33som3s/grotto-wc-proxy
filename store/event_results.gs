@@ -431,7 +431,7 @@ function resetPlan(cfg, p, prior, priorCfgs) {
   }
   return plan;
 }
-const resetText = (plan) => `${plan.steps} step${plan.steps !== 1 ? "s" : ""}: ${plan.pct === null ? "no limit" : `${plan.pct}% of your ${plan.base} burn claims in ${plan.from} = up to ${plan.cap} claims`} with the inserts you burned there`;
+const resetText = (plan) => `${plan.steps} step${plan.steps !== 1 ? "s" : ""}: ${plan.pct === null ? "no limit" : `${plan.pct}% of your ${plan.base} burn claims in ${plan.from} = up to ${plan.cap} claims`} with the inserts it unlocks (locked because you used them in ${plan.from})`;
 function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), excluded = null, plan = null) {
   const out = [];
   if (plan) out.push(...plan.problems);
@@ -482,7 +482,7 @@ function checkEntry(cfg, p, held, live, heldN = /* @__PURE__ */ new Map(), exclu
   if (!out.length) out.push(...outcome(cfg, p).problems);
   if (!out.length && plan && plan.cap !== null && plan.cap !== void 0) {
     const used = claimsWith(cfg, p, plan.unlocked);
-    if (used > plan.cap + 1e-9) out.push(`with ${plan.steps} reset step${plan.steps !== 1 ? "s" : ""} (${plan.pct}%) you can claim up to ${plan.cap} with the inserts you burned in ${plan.from}; this entry claims ${+used.toFixed(2)} with them`);
+    if (used > plan.cap + 1e-9) out.push(`with ${plan.steps} reset step${plan.steps !== 1 ? "s" : ""} (${plan.pct}%) you can claim up to ${plan.cap} with the inserts it unlocks from ${plan.from}; this entry claims ${+used.toFixed(2)} with them`);
   }
   if (!ROLES.some((r) => p[r].length) && !p.pay) out.push("choose at least one token, or editions to pay for");
   return out;

@@ -457,25 +457,25 @@ test("handler: night 4 resets give back each collector's own night 1 inserts, ca
 
   // refusals
   assert.match((await prep(A, { burn: [{ key: ins[0], qty: 3 }] })).j.error, /used univ3rs3:21 in an earlier 3v3nt/, "no reset: still excluded");
-  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 18 }] })).j.error, /up to 5 with the inserts you burned in rz4-n1; this entry claims 6/);
+  assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 18 }] })).j.error, /up to 5 with the inserts it unlocks from rz4-n1; this entry claims 6/);
   assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 16 }, { key: ins[3], qty: 2 }] })).j.error, /claims 5.33/, "mixing fresh inserts can't slip past the cap");
   assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: ins[2], qty: 3 }] })).j.error, /used univ3rs3:23 in an earlier 3v3nt/, "a night 1 reset doesn't give back night 2");
   assert.match((await prep(A, { burn: [{ key: S8[0], qty: 5 }, { key: S8[1], qty: 1 }, { key: ins[0], qty: 3 }] })).j.error, /1 edition per step, 1 to 5 steps \(1, 2, 3, 4, 5\)/);
   assert.match((await prep(A, { burn: [{ key: S9, qty: 3 }, { key: ins[2], qty: 3 }] })).j.error, /2 editions per step, 1 to 5 steps \(2, 4, 6, 8, 10\)/);
   assert.match((await prep(A, { burn: [{ key: S8[0], qty: 1 }, { key: S9, qty: 2 }, { key: ins[3], qty: 3 }] })).j.error, /one reset per entry/);
-  assert.match((await prep(A, { burn: [{ key: S9, qty: 2 }, { key: ins[2], qty: 3 }] })).j.error, /up to 0 with the inserts you burned in rz4-n2/, "1 claim x 25% rounds down to 0");
+  assert.match((await prep(A, { burn: [{ key: S9, qty: 2 }, { key: ins[2], qty: 3 }] })).j.error, /up to 0 with the inserts it unlocks from rz4-n2/, "1 claim x 25% rounds down to 0");
 
   // A: 1 step (25% = 5 claims): exactly 5 with night 1 inserts, plus fresh #24 uncapped, plus pay; the message spells it out
   const ok = await enter(A, "rz4-n4", { burn: [{ key: S8[0], qty: 1 }, { key: ins[0], qty: 9 }, { key: ins[1], qty: 6 }, { key: ins[3], qty: 30 }], pay: 3 });
   assert.equal(ok.code, 201, JSON.stringify(ok.j));
-  assert.match(ok.message, /reset: 1 step: 25% of your 20 burn claims in rz4-n1 = up to 5 claims with the inserts you burned there/);
+  assert.match(ok.message, /reset: 1 step: 25% of your 20 burn claims in rz4-n1 = up to 5 claims with the inserts it unlocks \(locked because you used them in rz4-n1\)/);
   assert.match(ok.message, /reset burn at 333burn: reset rz4-n1 \(.*\) x1 \[1 per step · 1 step: 25%\] → 0 claims/);
   assert.match(ok.message, /if everything sent arrives by the close: 18 claims/, "5 reset + 10 fresh + 3 paid");
   // C: 4 steps from two paintings (100% = 20); D: 5 steps (no limit) claims 30 with night 1 inserts
   assert.equal((await enter(C, "rz4-n4", { burn: [{ key: S8[0], qty: 2 }, { key: S8[1], qty: 2 }, { key: ins[0], qty: 60 }] })).code, 201);
   assert.match((await prep(E, { burn: [{ key: S8[0], qty: 4 }, { key: ins[0], qty: 63 }] })).j.error, /up to 20 /);
   const d5 = await enter(D, "rz4-n4", { burn: [{ key: S8[0], qty: 5 }, { key: ins[0], qty: 90 }] });
-  assert.equal(d5.code, 201); assert.match(d5.message, /5 steps: no limit with the inserts you burned there/);
+  assert.equal(d5.code, 201); assert.match(d5.message, /5 steps: no limit with the inserts it unlocks \(locked because you used them in rz4-n1\)/);
   // the reset paintings go to 333burn with the rest: they're in what A has to send
   const ga = (await call("GET", { phase: "event", id: "rz4-n4" }, null, A.a)).j;
   assert.deepEqual(ga.entry.payload.burn.map((x) => x.key), [S8[0], ins[0], ins[1], ins[3]]);

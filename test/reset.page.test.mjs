@@ -1,9 +1,9 @@
-// Page test (jsdom) for resets (v65): build3r sets them up; collectors are offered them before tonight's burns.
+// Page test (jsdom) for resets (v66): build3r sets them up; collectors are offered them before tonight's burns.
 // Run from a folder with jsdom installed: npm i jsdom@24, then node <this file>.
 import { JSDOM } from "jsdom";
 import fs from "fs";
 import assert from "assert/strict";
-const html = fs.readFileSync(new URL("../site/conn3ct_header_v65.html", import.meta.url), "utf8");
+const html = fs.readFileSync(new URL("../site/conn3ct_header_v66.html", import.meta.url), "utf8");
 const js = html.split("<script>")[1].split("</script>")[0];
 const dom = new JSDOM(`<div class="c-view-bar"><button id="view-all"></button><button id="view-mine"></button></div><div id="wallet-pill"><span id="wallet-addr"></span><button id="disconnect-btn"></button></div><input id="search-input"><div id="c-grid"></div><div id="c-lb"><img id="lb-img"><div id="lb-data"></div></div><div id="results-count"></div>`, { runScripts: "outside-only", url: "https://thr33som3s.com/conn3ct" });
 const w = dom.window, d = w.document; w.HTMLElement.prototype.scrollIntoView = () => {};
@@ -95,7 +95,8 @@ T.set({ provider: { getSigner: () => ({ signMessage: async () => "0xsig" }) } })
 await T.openEvent("4th-day-of-x-mas");
 // offered first
 assert.match(body().textContent, /would you like to BURN to reset your available inserts for tonight's claims\?/);
-assert.match(body().textContent, /your burn claims in 1st Day of X-Mas: 500/);
+assert.match(body().textContent, /your burn claims in 1st Day of X-Mas: 500\. locked tonight because you used them in 1st Day of X-Mas: insert 1 \| insert 2\. a reset unlocks them for tonight's claims\./);
+assert.doesNotMatch(body().textContent, /give|given/i);
 assert.match(body().textContent, /1 step: burn 2up to 125 claims with those inserts \(25%\)/);
 assert.match(body().textContent, /5 steps: burn 10no limit with those inserts/);
 assert.equal(d.querySelectorAll("[data-evrq]").length, 2, "only the reset paintings they hold");
@@ -108,19 +109,19 @@ assert.equal(T.st().evPlay.reset, undefined);
 // 1 + 1 across two paintings = 1 step (25% = 125)
 d.querySelector(`[data-evrq="0|${S8[0]}"]`).value = "1"; d.querySelector(`[data-evrq="0|${S8[0]}"]`).dispatchEvent(new w.Event("input"));
 d.querySelector(`[data-evrq="0|${S8[1]}"]`).value = "1"; d.querySelector(`[data-evrq="0|${S8[1]}"]`).dispatchEvent(new w.Event("input"));
-assert.match(d.querySelector('[data-evrsum="0"]').textContent, /2 = 1 step: up to 125 claims with the inserts you burned in 1st Day of X-Mas/);
+assert.match(d.querySelector('[data-evrsum="0"]').textContent, /2 = 1 step: up to 125 claims with your unlocked inserts/);
 d.querySelector('[data-evrgo="0"]').onclick();
 assert.equal(T.st().evPlay.reset.steps, 1); assert.equal(T.st().evPlay.reset.cap, 125);
 // the hub: banner, given-back inserts in the burn list, fresh #24 as normal
-assert.match(body().textContent, /reset 1st Day of X-Mas: 1 step · up to 125 claims with the inserts you burned there/);
+assert.match(body().textContent, /reset 1st Day of X-Mas: 1 step · up to 125 claims with your unlocked inserts/);
 assert.ok(d.querySelector(`[data-evqty="burn|${INS[0]}"]`) && d.querySelector(`[data-evqty="burn|${INS[1]}"]`) && d.querySelector(`[data-evqty="burn|${INS[3]}"]`));
 assert.equal(d.querySelector(`[data-evqty="burn|${INS[2]}"]`), null, "#23: not held, not given back");
-assert.match(body().textContent, /you hold 900 · given back by your reset/);
+assert.match(body().textContent, /you hold 900 · unlocked by your reset/);
 const setQ = (k, n) => { const x = d.querySelector(`[data-evqty="burn|${k}"]`); x.value = String(n); x.dispatchEvent(new w.Event("input")); };
 // 378 of given-back inserts = 126 claims: over the cap
 setQ(INS[0], 300); setQ(INS[1], 78);
-assert.match(d.getElementById("c3-evtotal").textContent, /with given-back inserts: 126 of up to 125 claims/);
-assert.match(d.getElementById("c3-evtotal").textContent, /reset: up to 125 claims with the inserts you burned in 1st Day of X-Mas \(now 126\)/);
+assert.match(d.getElementById("c3-evtotal").textContent, /with unlocked inserts: 126 of up to 125 claims/);
+assert.match(d.getElementById("c3-evtotal").textContent, /reset: up to 125 claims with your unlocked inserts \(now 126\)/);
 // 375 given back (125) + 30 fresh (10): fine
 setQ(INS[1], 75); setQ(INS[3], 30);
 assert.doesNotMatch(d.getElementById("c3-evtotal").textContent, /reset: up to/);
@@ -128,9 +129,9 @@ assert.match(d.getElementById("c3-evtotal").textContent, /claims: 135/);
 // review: one entry with the reset burn first, then the inserts; signed once
 d.getElementById("c3-review").onclick(); await tick(); await tick();
 assert.deepEqual(posts[0].burn, [{ key: S8[0], qty: 1 }, { key: S8[1], qty: 1 }, { key: INS[0], qty: 300 }, { key: INS[1], qty: 75 }, { key: INS[3], qty: 30 }]);
-assert.match(body().textContent, /reset 1st Day of X-Mas: 1 step, up to 125 claims with the inserts you burned there/);
+assert.match(body().textContent, /reset 1st Day of X-Mas: 1 step, up to 125 claims with your unlocked inserts/);
 assert.match(body().textContent, /series 8 base 1reset burn ×1/);
-assert.match(body().textContent, /insert 1burn ×300 · given back/);
+assert.match(body().textContent, /insert 1burn ×300 · unlocked/);
 d.getElementById("c3-submit").onclick(); await tick(); await tick();
 assert.equal(posts.length, 2); assert.equal(posts[1].signature, "0xsig"); assert.deepEqual(posts[1].burn, posts[0].burn);
 
@@ -160,5 +161,5 @@ current = info({ resets: undefined, resetBalances: undefined }); T.clearEv();
 await T.openEvent("4th-day-of-x-mas");
 assert.doesNotMatch(body().textContent, /reset/);
 
-console.log("resets (v65): all passed");
+console.log("resets (v66): all passed");
 process.exit(0);
