@@ -298,7 +298,11 @@ async function events(req, res, phase, wallet, KEY) {
     const { events: rows = [] } = await store("list_events", {});
     const list = rows.map(parseEvent).filter(Boolean);
     if (isArtist && req.query.all) { const snaps = await readSnapshotRequests(KEY); return res.status(200).json({ events: list.map((c) => ({ ...c, snapshotStatus: snaps.get(c.snapshot?.tab) || null })) }); }
-    return res.status(200).json({ events: list.filter((c) => c.status === "published").map((c) => ({ id: c.id, name: c.name, window: eventWindow(c, Date.now(), TEST_MODE) })) });
+    // The page only shows a 3v3nt once it has opened (the reveal is part of the project; thr33s, Dec 26): an unopened
+    // one isn't listed, so conn3ct draws no button for it. Its details stay readable by id for the hyper curious.
+    // Closed ones stay listed, for the past-3v3nts menu.
+    return res.status(200).json({ events: list.filter((c) => c.status === "published").map((c) => ({ id: c.id, name: c.name, window: eventWindow(c, Date.now(), TEST_MODE) }))
+      .filter((c) => c.window.open || c.window.closed) });
   }
   // Committed burns/vaults of pending editions, across every published 3v3nt, still to be sent: "you have committed
   // burns which will be finalized now" once those editions are minted to the collector.

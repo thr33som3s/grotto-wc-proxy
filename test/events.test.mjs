@@ -186,8 +186,20 @@ test("handler: only thr33s can save; drafts stay hidden; published shows up", as
   assert.equal((await call("GET", { phase: "event", id: "friday-13-x3" }, null)).code, 404);
   assert.equal((await call("GET", { phase: "events", all: "1" }, null, ARTIST)).j.events.length, 1);
   assert.equal((await call("POST", {}, { phase: "build3r", config: f13cfg }, ARTIST)).code, 200);
+  // published an hour ahead: not listed until it opens, so the page shows nothing (the reveal)
+  assert.deepEqual((await call("GET", { phase: "events" }, null)).j.events, [], "unopened: not listed, not even by name");
+  const early = await call("GET", { phase: "event", id: "friday-13-x3" }, null, ADDR);
+  assert.equal(early.code, 200, "by id it still answers (the back end is fine to read)"); assert.equal(early.j.window.open, false);
+  assert.match((await call("POST", {}, { phase: "event", id: "friday-13-x3", burn: [] }, ADDR)).j.error, /is not open/, "and nobody can enter early");
+  const t0 = Date.now();
+  mock.timers.setTime(Date.parse(f13cfg.window.opens));   // the moment it opens
   const pub = (await call("GET", { phase: "events" }, null)).j.events;
-  assert.equal(pub.length, 1); assert.equal(pub[0].name, "Friday the 13th x3"); assert.equal(pub[0].window.open, false, "published an hour ahead: listed, not open yet");
+  assert.equal(pub.length, 1); assert.equal(pub[0].name, "Friday the 13th x3"); assert.equal(pub[0].window.open, true);
+  assert.equal((await call("GET", { phase: "event", id: "friday-13-x3" }, null, ADDR)).code, 200);
+  mock.timers.setTime(Date.parse(f13cfg.window.closes) + 1000);   // closed: still listed (past 3v3nts)
+  const past = (await call("GET", { phase: "events" }, null)).j.events;
+  assert.equal(past.length, 1); assert.equal(past[0].window.closed, true);
+  mock.timers.setTime(t0);
 });
 test("handler: publishing inside the 30-minute cutoff is refused", async () => {
   mock.timers.setTime(Date.parse("2026-11-13T16:45:00Z"));
