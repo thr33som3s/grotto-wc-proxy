@@ -11,7 +11,7 @@ import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
-import { cleanEvent, usesSnapshot, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
+import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
   univ3rs3Tokens, collectionTokens, checkDemographics, demographicsMessage, demographicsItems, sentTo, confirmSpan, PHASES, candidateRaces, shortName,
@@ -331,13 +331,16 @@ async function events(req, res, phase, wallet, KEY) {
   const card = (k) => { const t = all.get(k); return { key: k, name: t ? t.name : k, image: t ? t.image || "" : "" }; };
   // Snapshot holders: until the ledger job has taken the snapshot, nobody can claim by holding. A rehearsal (preview)
   // doesn't wait: until a real snapshot exists, it counts holder pieces from current holdings.
-  const snapTaken = usesSnapshot(cfg) && ((await readSnapshotRequests(KEY)).get(cfg.snapshot.tab) || {}).status === "taken";
+  const snapTaken = (usesSnapshot(cfg) || hasHolderRules(cfg)) && ((await readSnapshotRequests(KEY)).get(cfg.snapshot.tab) || {}).status === "taken";
   const snapReady = !usesSnapshot(cfg) || snapTaken || TEST_MODE;
   win.snapshotReady = snapReady;
   // Pending editions count as held (snapshots already include them; live holdings get them added here).
   const withPending = async () => { const [h, p] = await Promise.all([readHoldings(KEY), readPending(KEY)]);
     return [...h, ...p.filter((x) => x.remaining > 0).map((x) => ({ key: x.key, coll: x.coll, id: x.id, wallet: x.wallet, balance: x.remaining }))]; };
   const holdRows = async () => (!usesSnapshot(cfg) || (TEST_MODE && !snapTaken)) ? withPending() : snapTaken ? readSnapshot(cfg.snapshot.tab, KEY) : [];
+  // Holder ratios always count at the snapshot (thr33s, Dec 27). Until it's taken: null (unknown). A rehearsal counts
+  // current holdings until a real snapshot exists.
+  const holderOf = async (w) => !hasHolderRules(cfg) ? {} : snapTaken ? holderCounts(cfg, await readSnapshot(cfg.snapshot.tab, KEY), w) : TEST_MODE ? holderCounts(cfg, await withPending(), w) : null;
   // Pieces this collector committed in the 3v3nts this one excludes from (looked up live, per collector).
   const priorOf = async (w) => {
     const prior = {};
@@ -355,7 +358,7 @@ async function events(req, res, phase, wallet, KEY) {
       tokens: Object.fromEntries(["hold", "burn", "vault", "cite"].map((r) => [r, roleKeys(cfg, r).map(card)])),
       // Every token's rule (its own, its group's, or its role's default), so the page can show and step by it.
       rules: Object.fromEntries(["hold", "burn", "vault", "cite"].map((r) => [r, ruleBuckets(cfg, r).map((b) => ({ scope: b.scope, keys: b.keys, label: b.label || null,
-        n: b.n, m: b.m, unit: b.unit, maxIn: b.maxIn, maxOut: b.maxOut, text: ruleText(b) }))])) };
+        n: b.n, m: b.m, unit: b.unit, maxIn: b.maxIn, maxOut: b.maxOut, text: ruleText(b), ri: b.ri ?? null, holder: b.holder ? { ...b.holder, names: b.holder.keys.map((k) => card(k).name) } : null }))])) };
     if (cfg.pay && cfg.pay.enabled) {
       out.pay = { ...cfg.pay };
       if (cfg.pay.maxTotal !== null && cfg.pay.maxTotal !== undefined) out.pay.left = Math.max(0, cfg.pay.maxTotal - await payTaken());
@@ -395,6 +398,7 @@ async function events(req, res, phase, wallet, KEY) {
             unlocks: unlocks.map(card), caps: [1, 2, 3, 4, 5].map((st) => resetCap(base, st)) };
         });
       }
+      if (hasHolderRules(cfg)) { const hh = await holderOf(wallet); out.holderHeld = hh || {}; out.holderPending = hh === null; }
       out.entry = mine.commitment || null;
       if (out.entry) {
         const from = TEST_MODE ? Date.parse(out.entry.submitted_at) : Date.parse(cfg.window.opens);
@@ -414,7 +418,13 @@ async function events(req, res, phase, wallet, KEY) {
   if (existing) return res.status(409).json({ error: "you already submitted your entry; it is final", entry: existing });
   const b = body(req);
   const payload = cleanPayload(b);
+  delete payload.holderHeld;   // only the server says what a collector held
   if (payload.hold.length && !snapReady) return res.status(409).json({ error: "the snapshot hasn't been taken yet; holder claims open once it is" });
+  if (hasHolderRules(cfg)) {
+    const hh = await holderOf(wallet);
+    if (hh === null) return res.status(409).json({ error: "the snapshot hasn't been taken yet; entries open once it is (it sets your holder ratios)" });
+    if (Object.keys(hh).length) payload.holderHeld = hh;
+  }
   const [hrows, holdings] = await Promise.all([payload.hold.length ? holdRows() : [], readHoldings(KEY)]);
   const counted = heldCounts(cfg, hrows, wallet);
   if (TEST_MODE) for (const k of roleKeys(cfg, "hold")) if (!counted.has(k)) counted.set(k, 1);   // rehearsal: any holder piece counts as 1 held

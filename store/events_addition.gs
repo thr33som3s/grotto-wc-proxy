@@ -35,7 +35,9 @@ function handleEvents_(body) {
 const LEDGER_SHEET_ID = "1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM";
 function requestSnapshot_(configJson) {
   let c; try { c = JSON.parse(configJson); } catch (e) { return; }
-  const usesSnapshot = (c.tokens || []).some((t) => t.role === "hold") && c.roles && c.roles.hold && c.roles.hold.count === "snapshot";
+  // Holder claims counted at the snapshot, or burn rules with a holder ratio (always counted at the snapshot).
+  const usesSnapshot = ((c.tokens || []).some((t) => t.role === "hold") && c.roles && c.roles.hold && c.roles.hold.count === "snapshot")
+    || (c.rules || []).some((r) => r && r.holder);
   if (!usesSnapshot || !c.snapshot || !c.snapshot.tab || !c.snapshot.at) return;
   const ss = SpreadsheetApp.openById(LEDGER_SHEET_ID);
   let sh = ss.getSheetByName("snapshots");

@@ -481,3 +481,85 @@ test("handler: night 4 resets give back each collector's own night 1 inserts, ca
   assert.deepEqual(ga.entry.payload.burn.map((x) => x.key), [S8[0], ins[0], ins[1], ins[3]]);
   assert.equal(ga.confirmed.pending, 15, "15 burn claims wait on arrival; the 3 paid count now");
 });
+
+test("holder ratio: cleaned on burn rules only; per blank = holding 1 is enough; no holder tokens = a problem", async () => {
+  const { cleanEvent } = await import("../api/_lib/events.js");
+  const base = { id: "hr-1", name: "hr", tokens: [{ key: "bulk:1", role: "burn" }, { key: "bulk:2", role: "burn" }, { key: "univ3rs3:5", role: "hold" }] };
+  let r = cleanEvent({ ...base, rules: [{ role: "burn", scope: "group", keys: ["bulk:1", "bulk:2"], n: 30, m: 1, label: "inserts", holder: { keys: ["univ3rs3:9001", "univ3rs3:9001", "x"], n: "20", m: 1, per: "" } }] });
+  assert.deepEqual(r.problems, []); assert.deepEqual(r.config.rules[0].holder, { keys: ["univ3rs3:9001"], n: 20, m: 1, per: null });
+  r = cleanEvent({ ...base, rules: [{ role: "burn", keys: ["bulk:1"], n: 1, m: 1, holder: { keys: ["univ3rs3:9001"], n: 1, m: 2, per: 5 } }] });
+  assert.deepEqual(r.config.rules[0].holder, { keys: ["univ3rs3:9001"], n: 1, m: 2, per: 5 });
+  r = cleanEvent({ ...base, rules: [{ role: "burn", scope: "group", keys: ["bulk:1", "bulk:2"], n: 30, m: 1, label: "inserts", holder: { keys: [], n: 20, m: 1 } }] });
+  assert.match(r.problems[0], /inserts: choose the token\(s\) collectors hold for the holder ratio/);
+  r = cleanEvent({ ...base, rules: [{ role: "hold", keys: ["univ3rs3:5"], n: 1, m: 1, holder: { keys: ["univ3rs3:9001"], n: 1, m: 9 } }] });
+  assert.equal(r.config.rules[0].holder, undefined, "burn rules only");
+});
+
+test("holder ratio math: no cap; capped by editions held; caps and lenient arrivals; claimsWith counts the better ratio", async () => {
+  const E2 = await import("../api/_lib/events.js");
+  const ins = ["bulk:1", "bulk:2"];
+  const mk = (holder) => E2.cleanEvent({ id: "hr-2", name: "hr", tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 30, m: 1, label: "inserts", holder }] }).config;
+  const pl = (q1, q2, hh) => ({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: ins[0], qty: q1 }, ...(q2 ? [{ key: ins[1], qty: q2 }] : [])], ...(hh ? { holderHeld: hh } : {}) });
+  const open = mk({ keys: ["univ3rs3:9001"], n: 20, m: 1, per: null });
+  assert.equal(E2.outcome(open, pl(30, 30)).claims, 2, "not a holder: 30 → 1");
+  assert.equal(E2.outcome(open, pl(30, 30, { 0: 1 })).claims, 3, "holder (1 held is enough): 20 → 1");
+  assert.match(E2.outcome(open, pl(30, 0, { 0: 1 })).problems[0], /inserts: burn in multiples of 20 \(your holder ratio\)/);
+  assert.match(E2.outcome(open, pl(40, 0, { 0: 1 })).lines[0].rule, /30 → 1 claim · you held 1 at the snapshot: 20 → 1$/);
+  // per 2 claims per edition held, 3 held: up to 6 claims at 20 → 1, then 30 → 1
+  const cap = mk({ keys: ["univ3rs3:9001"], n: 20, m: 1, per: 2 });
+  assert.equal(E2.outcome(cap, pl(120, 0, { 0: 3 })).claims, 6);
+  assert.equal(E2.outcome(cap, pl(120, 30, { 0: 3 })).claims, 7, "6 at the holder ratio, then 1 at 30 → 1");
+  assert.match(E2.outcome(cap, pl(120, 20, { 0: 3 })).problems[0], /past your holder limit \(6 claims\), in multiples of 30/);
+  assert.equal(E2.outcome(cap, pl(60, 0, { 0: 3 })).claims, 3, "under the limit: all at the holder ratio");
+  assert.match(E2.outcome(cap, pl(150, 0, { 0: 3 })).lines[0].rule, /you held 3 at the snapshot: 20 → 1 for up to 6 claims, then 30 → 1/);
+  // a better-than-1 holder ratio on a single token, with a cap on what comes out
+  const one = E2.cleanEvent({ id: "hr-3", name: "hr", tokens: [{ key: "bulk:9", role: "burn" }], rules: [{ role: "burn", keys: ["bulk:9"], n: 1, m: 1, maxOut: 25, holder: { keys: ["univ3rs3:9001"], n: 1, m: 10, per: null } }] }).config;
+  const p9 = (q, hh) => ({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: "bulk:9", qty: q }], ...(hh ? { holderHeld: hh } : {}) });
+  assert.equal(E2.outcome(one, p9(2, { 0: 1 })).claims, 20);
+  assert.match(E2.outcome(one, p9(3, { 0: 1 })).problems[0], /at most 25 claims/);
+  // lenient (arrivals partway): whole groups at the holder ratio, then whole groups at the normal one, no refusals
+  const sent = { "bulk:1>333burn": { sent: 135 } };
+  assert.equal(E2.confirmedClaims(cap, pl(150, 0, { 0: 3 }), sent).claims, 6, "135 arrived: 6 at 20 → 1 (120), 15 left isn't a whole 30");
+  assert.equal(E2.confirmedClaims(cap, pl(150, 0, { 0: 3 }), { "bulk:1>333burn": { sent: 150 } }).claims, 7);
+  // the reset cap counts the collector's better ratio
+  assert.equal(E2.claimsWith(open, pl(40, 0, { 0: 1 }), new Set([ins[0]])), 2);
+  assert.equal(E2.claimsWith(open, pl(40, 0), new Set([ins[0]])), 40 / 30);
+});
+
+test("handler: holder ratio counted at the snapshot; entries wait for it; the server sets holderHeld (a client's is ignored)", async () => {
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  const ins = ["univ3rs3:31", "univ3rs3:32"], HOLD = "univ3rs3:9001";
+  const cfg = { id: "hr4-n4", name: "hr n4", status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" },
+    tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 30, m: 1, label: "any 30 inserts", holder: { keys: [HOLD], n: 20, m: 1, per: 2 } }] };
+  assert.equal((await call("POST", {}, { phase: "build3r", config: cfg }, ARTIST)).code, 200);
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const X = ethers.Wallet.createRandom(), Ax = X.address.toLowerCase(), Y = ethers.Wallet.createRandom(), Ay = Y.address.toLowerCase();
+  sheets.holdings = [...sheets.holdings, ...ins.flatMap((k) => [[k.split(":")[0], k.split(":")[1], Ax, "500"], [k.split(":")[0], k.split(":")[1], Ay, "500"]]), ["univ3rs3", "9001", Ax, "1"]];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  // snapshot not taken yet: entries wait
+  const early = await call("POST", {}, { phase: "event", id: "hr4-n4", burn: [{ key: ins[0], qty: 30 }] }, Ax);
+  assert.equal(early.code, 409); assert.match(early.j.error, /snapshot hasn't been taken yet; entries open once it is/);
+  assert.equal((await call("GET", { phase: "event", id: "hr4-n4" }, null, Ax)).j.holderPending, true);
+  // the snapshot: X held 3 of #9001 then (1 now: it's the snapshot that counts); Y held none
+  sheets.snapshots = [...sheets.snapshots, ["snapshot-hr4-n4", "2026-11-13T16:50:00.000Z", "taken", "2026-11-13T16:52:00Z", "3"]];
+  sheets["snapshot-hr4-n4"] = [["c", "i", "w", "b"], ["univ3rs3", "9001", Ax, "3"], ["univ3rs3", "31", Ay, "500"]];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const g = (await call("GET", { phase: "event", id: "hr4-n4" }, null, Ax)).j;
+  assert.equal(g.holderPending, false); assert.deepEqual(g.holderHeld, { 0: 3 });
+  assert.deepEqual(g.rules.burn[0].holder, { keys: [HOLD], n: 20, m: 1, per: 2, names: [HOLD] }); assert.equal(g.rules.burn[0].ri, 0);
+  assert.deepEqual((await call("GET", { phase: "event", id: "hr4-n4" }, null, Ay)).j.holderHeld, {});
+  const enter = async (w, a, body) => { const prep = await call("POST", {}, { phase: "event", id: "hr4-n4", ...body }, a); if (prep.code !== 200) return prep;
+    const r = await call("POST", {}, { phase: "event", id: "hr4-n4", ...body, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); r.prep = prep.j; return r; };
+  // X: 120 at 20 → 1 (6 = 2 × 3 held) + 30 at 30 → 1 = 7
+  const ex = await enter(X, Ax, { burn: [{ key: ins[0], qty: 120 }, { key: ins[1], qty: 30 }] });
+  assert.equal(ex.code, 201, JSON.stringify(ex.j)); assert.equal(ex.prep.claims, 7);
+  assert.match(ex.prep.message, /you held 3 at the snapshot: 20 → 1 for up to 6 claims, then 30 → 1/);
+  const gx = (await call("GET", { phase: "event", id: "hr4-n4" }, null, Ax)).j;
+  assert.deepEqual(gx.entry.payload.holderHeld, { 0: 3 }, "kept with the entry, so results and later nights count it the same");
+  // Y claims to hold 99: ignored; 40 at the normal ratio isn't a multiple of 30
+  const fake = await call("POST", {}, { phase: "event", id: "hr4-n4", burn: [{ key: ins[0], qty: 40 }], holderHeld: { 0: 99 } }, Ay);
+  assert.equal(fake.code, 422); assert.match(fake.j.error, /any 30 inserts: burn in multiples of 30/);
+  const ey = await enter(Y, Ay, { burn: [{ key: ins[0], qty: 60 }], holderHeld: { 0: 99 } });
+  assert.equal(ey.code, 201); assert.equal(ey.prep.claims, 2);
+  assert.equal((await call("GET", { phase: "event", id: "hr4-n4" }, null, Ay)).j.entry.payload.holderHeld, undefined);
+});

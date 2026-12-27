@@ -239,6 +239,12 @@ function cleanEvent(c, now = Date.now()) {
     if (role === "cite" && scope === "token") rule.n = 1;
     if (scope === "group") rule.label = String(src.label || "").trim().slice(0, 40) || `group ${String.fromCharCode(65 + gi % 26)}`;
     if (scope === "group") gi++;
+    const h = src.holder;
+    if (role === "burn" && h && typeof h === "object") {
+      const hk = [...new Set((Array.isArray(h.keys) ? h.keys : []).map(String))].filter((k) => /^[a-z0-9]+:\d+$/.test(k));
+      if (hk.length) rule.holder = { keys: hk, n: whole(h.n, 1, 1), m: whole(h.m, 1, 0), per: whole(h.per, null, 1) };
+      else problems.push(`${rule.label || keys[0]}: choose the token(s) collectors hold for the holder ratio`);
+    }
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);
   }
@@ -292,19 +298,31 @@ function cleanEvent(c, now = Date.now()) {
 }
 function ruleBuckets(cfg, role) {
   const keys = roleKeys(cfg, role), inRule = /* @__PURE__ */ new Set();
-  const buckets = (cfg.rules || []).filter((r) => r.role === role).map((r) => {
+  const all = (cfg.rules || []).map((r, ri) => __spreadProps(__spreadValues({}, r), { ri }));
+  const buckets = all.filter((r) => r.role === role).map((r) => {
     r.keys.forEach((k) => inRule.add(k));
     return r.scope === "group" ? __spreadValues({}, r) : null;
   }).filter(Boolean);
-  for (const r of (cfg.rules || []).filter((r2) => r2.role === role && r2.scope === "token")) for (const k of r.keys) buckets.push(__spreadProps(__spreadValues({}, r), { keys: [k] }));
+  for (const r of all.filter((r2) => r2.role === role && r2.scope === "token")) for (const k of r.keys) buckets.push(__spreadProps(__spreadValues({}, r), { keys: [k] }));
   for (const k of keys) if (!inRule.has(k)) buckets.push(__spreadProps(__spreadValues({ role, scope: "token", keys: [k] }, cfg.roles[role]), { default: true }));
   return buckets;
 }
 const unitWord = (m, unit) => m === 1 ? unit === "entries" ? "entry" : "claim" : unit;
 const ruleText = (r) => `${r.n} \u2192 ${r.m} ${unitWord(r.m, r.unit)}` + (r.maxIn !== null && r.maxIn !== void 0 ? ` \xB7 at most ${r.maxIn} in` : "") + (r.maxOut !== null && r.maxOut !== void 0 ? ` \xB7 at most ${r.maxOut} ${r.unit}` : "");
 const roleKeys = (cfg, role) => cfg.tokens.filter((t) => t.role === role).map((t) => t.key);
-const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t.key), ...(cfg.resets || []).flatMap((r) => r.keys)].map((k) => k.split(":")[0]))];
+const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t.key), ...(cfg.resets || []).flatMap((r) => r.keys), ...(cfg.rules || []).flatMap((r) => r.holder ? r.holder.keys : [])].map((k) => k.split(":")[0]))];
 const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
+const hasHolderRules = (cfg) => (cfg.rules || []).some((r) => r.holder);
+function holderCounts(cfg, rows, wallet) {
+  const w = String(wallet || "").toLowerCase(), out = {};
+  (cfg.rules || []).forEach((r, ri) => {
+    if (!r.holder) return;
+    const ks = new Set(r.holder.keys);
+    const n = rows.reduce((a, x) => a + (String(x.wallet).toLowerCase() === w && ks.has(x.key) && x.balance > 0 ? x.balance : 0), 0);
+    if (n > 0) out[ri] = n;
+  });
+  return out;
+}
 function eventWindow(cfg, now = Date.now(), testMode = false) {
   const o = Date.parse(cfg.window.opens), c = Date.parse(cfg.window.closes);
   const open = testMode || cfg.status === "published" && now >= o && now <= c;
@@ -322,9 +340,46 @@ function cleanPayload(b) {
   const keys = (a) => Array.isArray(a) ? a.map(String) : [];
   const qtys = (a) => (Array.isArray(a) ? a : []).filter((x) => Number(x == null ? void 0 : x.qty) > 0).map((x) => ({ key: String(x.key), qty: Number(x.qty) }));
   const pay = Number(b == null ? void 0 : b.pay) || 0;
-  return { hold: qtys(b.hold), burn: qtys(b.burn), vault: qtys(b.vault), cite: keys(b.cite), pay: pay > 0 ? pay : 0 };
+  const out = { hold: qtys(b.hold), burn: qtys(b.burn), vault: qtys(b.vault), cite: keys(b.cite), pay: pay > 0 ? pay : 0 };
+  const hh = (b == null ? void 0 : b.holderHeld) && typeof b.holderHeld === "object" ? Object.entries(b.holderHeld).filter(([i, n]) => /^\d+$/.test(i) && Number.isInteger(n) && n > 0) : [];
+  if (hh.length) out.holderHeld = Object.fromEntries(hh);
+  return out;
 }
-function applyRule(r, units, trim = false) {
+function applyRule(r, units, trim = false, H = 0) {
+  if (r.holder && H > 0) return applyHolder(r, units, trim, H);
+  return applyPlain(r, units, trim);
+}
+function applyHolder(r, units, trim, H) {
+  const h = r.holder, cap2 = h.per === null || h.per === void 0 ? Infinity : h.per * H;
+  let u = units;
+  if (trim && r.maxIn !== null && r.maxIn !== void 0) u = Math.min(u, r.maxIn);
+  const groups = Math.min(Math.floor(u / h.n), h.m > 0 ? Math.floor(cap2 / h.m) : Math.floor(u / h.n));
+  const uH = groups * h.n, outH = groups * h.m, rest = u - uH, capped = cap2 !== Infinity && h.m > 0 && groups === Math.floor(cap2 / h.m) && Math.floor(u / h.n) > groups;
+  const problems = [];
+  let restOut;
+  if (!capped) {
+    if (rest) {
+      if (trim) restOut = 0;
+      else {
+        problems.push(`in multiples of ${h.n} (your holder ratio)`);
+        restOut = 0;
+      }
+    } else restOut = 0;
+  } else {
+    if (rest % r.n && !trim) problems.push(`past your holder limit (${cap2} ${r.unit}), in multiples of ${r.n}`);
+    restOut = Math.floor(rest / r.n) * r.m;
+  }
+  let out = outH + restOut;
+  if (trim) {
+    if (r.maxOut !== null && r.maxOut !== void 0) out = Math.min(out, r.maxOut);
+    return { in: uH + (capped ? Math.floor(rest / r.n) * r.n : 0), out, problems: [] };
+  }
+  if (r.maxIn !== null && r.maxIn !== void 0 && units > r.maxIn) problems.push(`at most ${r.maxIn}`);
+  if (r.maxOut !== null && r.maxOut !== void 0 && out > r.maxOut) problems.push(`at most ${r.maxOut} ${r.unit}`);
+  return { in: units, out, problems };
+}
+const holderText = (r, H) => r.holder && H > 0 ? `you held ${H} at the snapshot: ${r.holder.n} \u2192 ${r.holder.m}${r.holder.per !== null && r.holder.per !== void 0 ? ` for up to ${r.holder.per * H} ${r.unit}, then ${r.n} \u2192 ${r.m}` : ""}` : "";
+function applyPlain(r, units, trim = false) {
   let u = units;
   if (trim) {
     if (r.maxIn !== null && r.maxIn !== void 0) u = Math.min(u, r.maxIn);
@@ -364,11 +419,12 @@ function outcome(cfg, p) {
     for (const b of ruleBuckets(cfg, role)) {
       const u = b.keys.reduce((a, k) => a + (units.get(k) || 0), 0);
       if (!b.keys.some((k) => units.has(k))) continue;
-      const r = applyRule(b, u);
+      const H = role === "burn" ? (p.holderHeld || {})[b.ri] || 0 : 0;
+      const r = applyRule(b, u, false, H);
       const name = b.scope === "group" ? b.label : b.keys[0];
       r.problems.forEach((x) => res.problems.push(`${name}: ${role === "cite" ? "cite" : role === "hold" ? "hold" : role === "burn" ? "burn" : "send to 3vault"} ${x}`));
       res[b.unit] += r.out;
-      res.lines.push({ role, keys: b.keys.filter((k) => units.has(k)), label: b.scope === "group" ? b.label : null, rule: ruleText(b), in: r.in, out: r.out, unit: b.unit });
+      res.lines.push({ role, keys: b.keys.filter((k) => units.has(k)), label: b.scope === "group" ? b.label : null, rule: ruleText(b) + (H && b.holder ? ` \xB7 ${holderText(b, H)}` : ""), in: r.in, out: r.out, unit: b.unit });
     }
   }
   return res;
@@ -396,7 +452,8 @@ function claimsWith(cfg, p, keys) {
   const units = unitsFor("burn", p);
   for (const b of ruleBuckets(cfg, "burn")) {
     if (b.unit !== "claims") continue;
-    for (const k of b.keys) if (keys.has(k)) c += (units.get(k) || 0) * b.m / b.n;
+    const H = (p.holderHeld || {})[b.ri] || 0, rate = b.holder && H > 0 ? Math.max(b.m / b.n, b.holder.m / b.holder.n) : b.m / b.n;
+    for (const k of b.keys) if (keys.has(k)) c += (units.get(k) || 0) * rate;
   }
   return c;
 }
@@ -521,7 +578,7 @@ function outcomeLenient(cfg, p) {
     for (const b of ruleBuckets(cfg, role)) {
       const u = b.keys.reduce((a, k) => a + (units.get(k) || 0), 0);
       if (!u) continue;
-      const r = applyRule(b, u, true);
+      const r = applyRule(b, u, true, role === "burn" ? (p.holderHeld || {})[b.ri] || 0 : 0);
       res[b.unit] += r.out;
     }
   }
