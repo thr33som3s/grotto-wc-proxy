@@ -43,13 +43,17 @@ async function sheets(path, opts = {}) {
 }
 const rng = (a) => encodeURIComponent(a);
 const readTab = async (tab, cols) => ((await sheets(`/values/${rng(`${tab}!A:${cols}`)}`)).values || []);
-const clearTab = (tab) => sheets(`/values/${rng(`${tab}!A:Z`)}:clear`, { method: "POST", body: "{}" });
+// Overwrite in place, then clear only the leftover rows below: the tab is never empty while it's rewritten (a page
+// view reading it mid-write used to see no holdings at all and tell collectors they held nothing; Dec 27). Rows are
+// padded to the widest row so a shorter new row can't leave an old cell standing beside it.
 async function writeTab(tab, rows) {
-  await clearTab(tab);
+  const width = Math.max(1, ...rows.map((r) => r.length));
+  const pad = (r) => (r.length < width ? [...r, ...Array(width - r.length).fill("")] : r);
   for (let i = 0; i < rows.length; i += 20000) {
-    const chunk = rows.slice(i, i + 20000);
+    const chunk = rows.slice(i, i + 20000).map(pad);
     await sheets(`/values/${rng(`${tab}!A${i + 1}`)}?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values: chunk }) });
   }
+  await sheets(`/values/${rng(`${tab}!A${rows.length + 1}:Z`)}:clear`, { method: "POST", body: "{}" });
 }
 async function appendTab(tab, rows) {
   for (let i = 0; i < rows.length; i += 20000)

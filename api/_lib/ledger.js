@@ -7,13 +7,20 @@ const API = "https://sheets.googleapis.com/v4/spreadsheets";
 // Warm serverless instances reuse this for 2 minutes, so bursts of requests read the sheet once.
 const memo = new Map();
 export const resetLedgerMemo = () => memo.clear(); // for tests
+// Tabs that are never empty in practice: an empty read means the ledger job was mid-write (older runs cleared the tab
+// before writing it back), so read again, and never keep an empty read for the next 2 minutes.
+const NEVER_EMPTY = new Set(["holdings"]);
 async function tab(name, cols, key) {
   const hit = memo.get(name);
   if (hit && Date.now() - hit.at < 120000) return hit.rows;
-  const r = await fetch(`${API}/${LEDGER_SHEET}/values/${encodeURIComponent(`${name}!A:${cols}`)}?key=${key}`);
-  if (!r.ok) throw new Error(`ledger ${name}: Sheets API ${r.status}`);
-  const rows = ((await r.json()).values || []).slice(1);
-  memo.set(name, { at: Date.now(), rows });
+  const read = async () => {
+    const r = await fetch(`${API}/${LEDGER_SHEET}/values/${encodeURIComponent(`${name}!A:${cols}`)}?key=${key}`);
+    if (!r.ok) throw new Error(`ledger ${name}: Sheets API ${r.status}`);
+    return ((await r.json()).values || []).slice(1);
+  };
+  let rows = await read();
+  for (let i = 0; i < 2 && !rows.length && NEVER_EMPTY.has(name); i++) { await new Promise((res) => setTimeout(res, 1500)); rows = await read(); }
+  if (rows.length || !NEVER_EMPTY.has(name)) memo.set(name, { at: Date.now(), rows });
   return rows;
 }
 
