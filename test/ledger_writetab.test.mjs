@@ -27,3 +27,19 @@ test("writeTab, run against a fake sheet: the tab is never empty, and old leftov
   assert.equal(grid.length, 3, "rows 4-6 of the old tab are cleared");
   assert.deepEqual(grid.map((r) => r[0]), ["h1", "a", "b"]);
 });
+
+test("writeTab: a tab exactly as long as the new rows (nothing below) is fine, not a failure (Dec 27 night)", async () => {
+  let grid = [["a"], ["b"]], cleared = 0;
+  const sheets = async (path, opts) => {
+    if (opts.method === "PUT") { JSON.parse(opts.body).values.forEach((r, i) => { grid[i] = r; }); return; }
+    const from = +decodeURIComponent(path).match(/!A(\d+):Z/)[1];
+    if (from > grid.length) throw new Error(`Sheets POST /values/x failed: 400 {"error":{"code":400,"message":"Range (supply!A${from}:Z) exceeds grid limits. Max rows: ${grid.length}, max columns: 26"}}`);
+    cleared++; grid = grid.slice(0, from - 1);
+  };
+  const writeTab = new Function("sheets", "rng", body.replace("async function writeTab", "return async function writeTab"))(sheets, (a) => encodeURIComponent(a));
+  await writeTab("supply", [["h"], ["x"]]);
+  assert.deepEqual(grid, [["h"], ["x"]]);
+  // any other error still stops the run
+  const bad = new Function("sheets", "rng", body.replace("async function writeTab", "return async function writeTab"))(async (p, o) => { if (o.method !== "PUT") throw new Error("Sheets POST failed: 500 backend"); }, (a) => a);
+  await assert.rejects(() => bad("supply", [["h"]]), /500 backend/);
+});

@@ -53,7 +53,10 @@ async function writeTab(tab, rows) {
     const chunk = rows.slice(i, i + 20000).map(pad);
     await sheets(`/values/${rng(`${tab}!A${i + 1}`)}?valueInputOption=RAW`, { method: "PUT", body: JSON.stringify({ values: chunk }) });
   }
-  await sheets(`/values/${rng(`${tab}!A${rows.length + 1}:Z`)}:clear`, { method: "POST", body: "{}" });
+  // Leftover rows below, if the tab has any: a tab exactly as long as the new rows has nothing below, and Sheets
+  // refuses a range past its last row ("exceeds grid limits"); that's nothing to clear, not a failure.
+  try { await sheets(`/values/${rng(`${tab}!A${rows.length + 1}:Z`)}:clear`, { method: "POST", body: "{}" }); }
+  catch (e) { if (!/exceeds grid limits/i.test(String(e && e.message))) throw e; }
 }
 async function appendTab(tab, rows) {
   for (let i = 0; i < rows.length; i += 20000)
