@@ -11,7 +11,7 @@ import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
-import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
+import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
   univ3rs3Tokens, collectionTokens, checkDemographics, demographicsMessage, demographicsItems, sentTo, confirmSpan, PHASES, candidateRaces, shortName,
@@ -398,7 +398,11 @@ async function events(req, res, phase, wallet, KEY) {
             unlocks: unlocks.map(card), caps: [1, 2, 3, 4, 5].map((st) => resetCap(base, st)) };
         });
       }
-      if (hasHolderRules(cfg)) { const hh = await holderOf(wallet); out.holderHeld = hh || {}; out.holderPending = hh === null; }
+      if (hasHolderRules(cfg)) {
+        const hh = await holderOf(wallet); out.holderHeld = hh || {}; out.holderPending = hh === null;
+        // each collector is sent the holder ratio of their own tier
+        out.rules.burn = out.rules.burn.map((b) => (b.holder && b.holder.tiers && (hh || {})[b.ri] ? { ...b, holder: { ...b.holder, ...holderFor(b.holder, hh[b.ri]), keys: b.holder.keys } } : b));
+      }
       out.entry = mine.commitment || null;
       if (out.entry) {
         const from = TEST_MODE ? Date.parse(out.entry.submitted_at) : Date.parse(cfg.window.opens);

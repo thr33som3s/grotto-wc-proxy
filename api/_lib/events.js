@@ -122,7 +122,10 @@ export function cleanEvent(c, now = Date.now()) {
     const h = src.holder;
     if (role === "burn" && h && typeof h === "object") {
       const hk = [...new Set((Array.isArray(h.keys) ? h.keys : []).map(String))].filter((k) => /^[a-z0-9]+:\d+$/.test(k));
-      if (hk.length) rule.holder = { keys: hk, n: whole(h.n, 1, 1), m: whole(h.m, 1, 0), per: whole(h.per, null, 1) };
+      // tiers (thr33s, night 4): holding at least `min` editions gives that tier's ratio instead (the highest one reached).
+      const tiers = (Array.isArray(h.tiers) ? h.tiers : []).map((t) => ({ min: whole(t?.min, 2, 2), n: whole(t?.n, 1, 1), m: whole(t?.m, 1, 0), per: whole(t?.per, null, 1) }))
+        .sort((a, b) => a.min - b.min).filter((t, i, a) => i === 0 || t.min !== a[i - 1].min);
+      if (hk.length) rule.holder = { keys: hk, n: whole(h.n, 1, 1), m: whole(h.m, 1, 0), per: whole(h.per, null, 1), ...(tiers.length ? { tiers } : {}) };
       else problems.push(`${rule.label || keys[0]}: choose the token(s) collectors hold for the holder ratio`);
     }
     keys.forEach((k) => ruled.add(k));
@@ -222,8 +225,14 @@ export function cleanPayload(b) {
 // trim: for amounts still arriving, pay only whole multiples within the caps and report nothing.
 // With a holder ratio and editions held (H): the holder ratio first, for whole groups, up to per × H claims (all of
 // them when per is blank); what's left at the normal ratio. Caps (maxIn, maxOut) apply to the whole.
+// The holder ratio for H editions held: the base one, or the highest tier whose min H reaches.
+export function holderFor(h, H) {
+  let e = { n: h.n, m: h.m, per: h.per };
+  for (const t of h.tiers || []) if (H >= t.min) e = { n: t.n, m: t.m, per: t.per };
+  return { keys: h.keys, ...e };
+}
 function applyRule(r, units, trim = false, H = 0) {
-  if (r.holder && H > 0) return applyHolder(r, units, trim, H);
+  if (r.holder && H > 0) return applyHolder({ ...r, holder: holderFor(r.holder, H) }, units, trim, H);
   return applyPlain(r, units, trim);
 }
 function applyHolder(r, units, trim, H) {
@@ -246,7 +255,8 @@ function applyHolder(r, units, trim, H) {
   if (r.maxOut !== null && r.maxOut !== undefined && out > r.maxOut) problems.push(`at most ${r.maxOut} ${r.unit}`);
   return { in: units, out, problems };
 }
-export const holderText = (r, H) => r.holder && H > 0 ? `you held ${H} at the snapshot: ${r.holder.n} → ${r.holder.m}${r.holder.per !== null && r.holder.per !== undefined ? ` for up to ${r.holder.per * H} ${r.unit}, then ${r.n} → ${r.m}` : ""}` : "";
+export const holderText = (r, H) => { if (!(r.holder && H > 0)) return ""; const h = holderFor(r.holder, H);
+  return `you held ${H} at the snapshot: ${h.n} → ${h.m}${h.per !== null && h.per !== undefined ? ` for up to ${h.per * H} ${r.unit}, then ${r.n} → ${r.m}` : ""}`; };
 function applyPlain(r, units, trim = false) {
   let u = units;
   if (trim) {
@@ -319,7 +329,7 @@ export function claimsWith(cfg, p, keys) {
   const units = unitsFor("burn", p);
   for (const b of ruleBuckets(cfg, "burn")) {
     if (b.unit !== "claims") continue;
-    const H = (p.holderHeld || {})[b.ri] || 0, rate = b.holder && H > 0 ? Math.max(b.m / b.n, b.holder.m / b.holder.n) : b.m / b.n;   // the better ratio: counts high, never lets a cap slip
+    const H = (p.holderHeld || {})[b.ri] || 0, hf = b.holder && H > 0 ? holderFor(b.holder, H) : null, rate = hf ? Math.max(b.m / b.n, hf.m / hf.n) : b.m / b.n;   // the better ratio: counts high, never lets a cap slip
     for (const k of b.keys) if (keys.has(k)) c += (units.get(k) || 0) * rate;
   }
   return c;

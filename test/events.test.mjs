@@ -563,3 +563,19 @@ test("handler: holder ratio counted at the snapshot; entries wait for it; the se
   assert.equal(ey.code, 201); assert.equal(ey.prep.claims, 2);
   assert.equal((await call("GET", { phase: "event", id: "hr4-n4" }, null, Ay)).j.entry.payload.holderHeld, undefined);
 });
+
+test("holder tiers: 1 held → 3:1, 2+ held → 1:1 (night 4); GET sends each collector their tier", async () => {
+  const E2 = await import("../api/_lib/events.js");
+  const ins = ["bulk:1", "bulk:2"];
+  const c = E2.cleanEvent({ id: "hr-t", name: "t", tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 6, m: 1, label: "any 6 inserts",
+    holder: { keys: ["univ3rs3:8011"], n: 3, m: 1, per: null, tiers: [{ min: 2, n: 1, m: 1, per: null }] } }] }).config;
+  assert.deepEqual(c.rules[0].holder.tiers, [{ min: 2, n: 1, m: 1, per: null }]);
+  const pl = (q, hh) => ({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: ins[0], qty: q }], ...(hh ? { holderHeld: hh } : {}) });
+  assert.equal(E2.outcome(c, pl(12)).claims, 2, "no Randy: 6 → 1");
+  assert.equal(E2.outcome(c, pl(12, { 0: 1 })).claims, 4, "1 Randy: 3 → 1");
+  assert.equal(E2.outcome(c, pl(12, { 0: 2 })).claims, 12, "2 Randys: 1 → 1");
+  assert.equal(E2.outcome(c, pl(7, { 0: 5 })).claims, 7);
+  assert.match(E2.outcome(c, pl(4, { 0: 1 })).problems[0], /in multiples of 3 \(your holder ratio\)/);
+  assert.match(E2.outcome(c, pl(12, { 0: 2 })).lines[0].rule, /you held 2 at the snapshot: 1 → 1$/);
+  assert.equal(E2.claimsWith(c, pl(5, { 0: 2 }), new Set([ins[0]])), 5);
+});
