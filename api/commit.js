@@ -11,6 +11,7 @@ import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
+import { judgeReady, judgeGuess } from "./_lib/judge.js";
 import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, answerCorrect, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
@@ -332,7 +333,10 @@ async function events(req, res, phase, wallet, KEY) {
   const riddleOf = async (w) => { const c = (await store("get_commitment", { phase: riddlePhase, wallet: w })).commitment; return c ? { answer: String(c.payload.answer || ""), ok: c.payload.ok === true } : null; };
   const guessOnce = async (w, username, text) => {
     const had = await riddleOf(w); if (had) return had;
-    const g = { answer: String(text).trim().slice(0, 300), ok: answerCorrect(cfg, text) };
+    const answer = String(text).trim().slice(0, 300);
+    // the model judges when it can (judge.js); a failed check throws, and nothing is stored
+    const ok = cfg.question.intent && judgeReady() ? await judgeGuess(cfg.question.text, cfg.question.intent, answer) : answerCorrect(cfg, answer);
+    const g = { answer, ok };
     const r = await store("put_commitment", { phase: riddlePhase, wallet: w, username, payload: g, signature: "", message: "riddle guess", index: null });
     return r && r.ok === false ? (await riddleOf(w)) || g : g;
   };
@@ -438,14 +442,16 @@ async function events(req, res, phase, wallet, KEY) {
   if (typeof b.check === "string") {
     if (!cfg.question) return res.status(400).json({ error: "this 3v3nt has no question" });
     if (!b.check.trim()) return res.status(400).json({ error: "type an answer first" });
-    const g = await guessOnce(wallet, profile.username, b.check);
+    let g; try { g = await guessOnce(wallet, profile.username, b.check); }
+    catch (e) { console.error(e); return res.status(503).json({ error: "your guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
     return res.status(200).json({ answer: g.ok ? "correct" : "wrong", guess: g.answer, locked: true });
   }
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
   delete payload.answerOk;     // or whether an answer is right
   if (cfg.question) {          // the one stored guess decides; an answer sent with the entry only counts as that guess if there's none yet
-    const g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null);
+    let g; try { g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null); }
+    catch (e) { console.error(e); return res.status(503).json({ error: "your riddle guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
     delete payload.answer;
     if (g) { payload.answer = g.answer; if (g.ok) payload.answerOk = true; }
   } else delete payload.answer;

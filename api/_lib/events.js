@@ -165,7 +165,9 @@ export function cleanEvent(c, now = Date.now()) {
   const q = c?.question;
   if (q && typeof q === "object" && String(q.text || "").trim()) {
     out.question = { text: String(q.text).trim().slice(0, 1000), accept: [...new Set((Array.isArray(q.accept) ? q.accept : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean))] };
-    if (!out.question.accept.length) problems.push("the question needs at least one accepted answer");
+    // intent: the answer, in thr33s's words, for the model that judges guesses (judge.js). Never sent to players.
+    if (typeof q.intent === "string" && q.intent.trim()) out.question.intent = q.intent.trim().slice(0, 4000);
+    if (!out.question.accept.length && !out.question.intent) problems.push("the question needs an answer (accepted words or a judge intent)");
     // also: groups of words; a correct answer must ALSO contain a word from every group (thr33s, Dec 29: "santa" has to come
     // with a reference to the place of birth or the metadata).
     const also = (Array.isArray(q.also) ? q.also : []).map((g) => [...new Set((Array.isArray(g) ? g : [g]).map((w) => String(w).trim().toLowerCase()).filter(Boolean))]).filter((g) => g.length);
