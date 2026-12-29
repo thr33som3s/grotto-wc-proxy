@@ -22,3 +22,11 @@ test("other tabs: empty is a normal answer, cached, no retry", async () => {
   L.resetLedgerMemo(); calls = 0; replies = [[["collection", "token_id", "wallet", "owed", "minted", "remaining", "source", "since"]]];
   assert.deepEqual(await L.readPending("k"), []); await L.readPending("k"); assert.equal(calls, 1);
 });
+test("pending rows flagged 'blocked: debt' (column I) are withheld", async () => {
+  L.resetLedgerMemo(); calls = 0;
+  replies = [[["collection", "token_id", "wallet", "owed", "minted", "remaining", "source", "since", "blocked"],
+    ["univ3rs3", "1225004", "0x46eae0422aa0139c169d1bae3070d77c9291a574", "90", "0", "90", "4th Day of X-Mas", "x", "blocked: debt"],
+    ["univ3rs3", "1225004", "0xb1f9da6b807953d90042feb76d369f255a625a37", "340", "0", "340", "4th Day of X-Mas", "x", ""]]];
+  const p = await L.readPending("k");
+  assert.deepEqual(p.map((r) => [r.wallet.slice(0, 6), r.remaining]), [["0xb1f9", 340]]);
+});

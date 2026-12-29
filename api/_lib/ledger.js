@@ -84,7 +84,8 @@ export async function readSnapshot(name, key) {
 // that haven't been minted to the wallet yet. The ledger job counts "remaining" down as mints arrive. [] if no tab.
 export async function readPending(key) {
   try {
-    return (await tab("pending", "H", key)).filter((r) => r[0] && r[1] && r[2]).map(([coll, id, wallet, owed, minted, remaining, source]) => {
+    // column I "blocked: debt" (written by the results script for collectors blocked by a debt): withheld, not theirs to use
+    return (await tab("pending", "I", key)).filter((r) => r[0] && r[1] && r[2] && !/^blocked/i.test(String(r[8] || ""))).map(([coll, id, wallet, owed, minted, remaining, source]) => {
       const o = +owed || 0, rem = remaining === undefined || remaining === "" ? o : +remaining;
       return { key: tokenKey(coll, id), coll, id: String(id), wallet: String(wallet).toLowerCase(), owed: o, remaining: Math.max(0, rem || 0), source: source || "" };
     });
