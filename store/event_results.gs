@@ -645,21 +645,34 @@ const DEBTS_ID = "debts-ledger";
 const DEBT_WALLETS = { "333burn": "0x3d373231a0a60bb6203fd1a91e3f058100c2244d", "3vault": "0xe5a97ce51460114e13b632df211896c663cbae76" };
 const DEFAULT_WINDOW_HOURS = 168;
 const seenPhase = (id) => `debtseen:${id}`;
-const ackPhase = (id) => `debtack:${id}`;
+const payPhase = (id, round) => `debtpay:${id}:${round}`;
 const dLc = (w) => String(w || "").trim().toLowerCase();
 const dIsAddr = (w) => /^0x[0-9a-f]{40}$/.test(dLc(w));
 const dWhole = (v, d, min = 0) => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= min ? n : d;
 };
+const dIsKey = (k) => /^[a-z0-9]+:\d+$/.test(String(k || ""));
 const destAddress = (dest) => DEBT_WALLETS[dest] || (dIsAddr(dest) ? dLc(dest) : null);
 function cleanDebt(d, nowIso) {
   const problems = [];
   const items = [];
   for (const it of Array.isArray(d == null ? void 0 : d.items) ? d.items : []) {
-    const key = String((it == null ? void 0 : it.key) || "").trim(), qty = dWhole(it == null ? void 0 : it.qty, 0, 0);
-    if (!/^[a-z0-9]+:\d+$/.test(key) || qty < 1) continue;
-    const had = items.find((x) => x.key === key);
+    const qty = dWhole(it == null ? void 0 : it.qty, 0, 0);
+    if (qty < 1) continue;
+    if (it == null ? void 0 : it.group) {
+      const except = [...new Set((Array.isArray(it.except) ? it.except : []).map(String).filter(dIsKey))];
+      const keys = [...new Set((Array.isArray(it.keys) ? it.keys : []).map(String).filter(dIsKey))].filter((k) => !except.includes(k));
+      if (!keys.length) {
+        problems.push("a group line needs at least one token");
+        continue;
+      }
+      items.push({ group: true, keys, except, qty, label: String(it.label || "").trim().slice(0, 120) || `any of ${keys.length} tokens`, from: it.from ? String(it.from).slice(0, 120) : null });
+      continue;
+    }
+    const key = String((it == null ? void 0 : it.key) || "").trim();
+    if (!dIsKey(key)) continue;
+    const had = items.find((x) => !x.group && x.key === key);
     if (had) had.qty += qty;
     else items.push({ key, qty });
   }
@@ -687,52 +700,57 @@ function cleanDebt(d, nowIso) {
   if (!debt.reason) problems.push("say why they owe");
   return { debt, problems };
 }
-function debtStatus(debts, seen, transfers, nowMs) {
-  const open = debts.filter((d) => d.status !== "cancelled").slice().sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+function debtStatus(debts, seen, settlements, transfers, nowMs) {
+  const live = (d) => d.status !== "cancelled";
+  const all = [];
+  for (const d of debts) if (live(d)) for (const s of settlements[d.id] || []) for (const p of s.picks || []) all.push({ d, at: Date.parse(s.at), line: Number(p.line), key: p.key, qty: Number(p.qty) || 0 });
+  all.sort((a, b) => a.at - b.at);
+  const want = new Set(all.map((p) => `${p.d.wallet}>${destAddress(p.d.dest)}>${p.key}`));
   const pools = /* @__PURE__ */ new Map();
-  const want = new Set(open.flatMap((d) => d.items.map((it) => `${d.wallet}>${destAddress(d.dest)}>${it.key}`)));
   for (const t of transfers) {
     const k = `${dLc(t.from)}>${dLc(t.to)}>${t.key}`;
     if (!want.has(k)) continue;
     const at = Date.parse(t.time);
     if (!Number.isFinite(at)) continue;
-    (pools.get(k) || pools.set(k, []).get(k)).push({ at, tx: t.tx, amount: Number(t.amount) || 0, left: Number(t.amount) || 0 });
+    (pools.get(k) || pools.set(k, []).get(k)).push({ at, tx: t.tx, left: Number(t.amount) || 0 });
   }
   for (const p of pools.values()) p.sort((a, b) => a.at - b.at);
-  const consumed = [], paidOf = /* @__PURE__ */ new Map();
-  for (const d of open) {
-    const from = Date.parse(d.createdAt), to = destAddress(d.dest);
-    const paid = d.items.map((it) => {
-      let need = it.qty, got = 0;
-      for (const a of pools.get(`${d.wallet}>${to}>${it.key}`) || []) {
-        if (need <= 0) break;
-        if (a.at < from || a.left <= 0) continue;
-        const use = Math.min(need, a.left);
-        a.left -= use;
-        need -= use;
-        got += use;
-        consumed.push({ tx: a.tx, key: it.key, from: d.wallet, to, amount: use });
-      }
-      return got;
-    });
-    paidOf.set(d.id, paid);
-  }
-  const blocked = /* @__PURE__ */ new Set(), owed = /* @__PURE__ */ new Map();
-  const out = debts.map((d) => {
-    const paid = paidOf.get(d.id) || d.items.map(() => 0);
-    const items = d.items.map((it, i) => ({ key: it.key, qty: it.qty, paid: paid[i], remaining: Math.max(0, it.qty - paid[i]) }));
-    const remaining = items.reduce((a, x) => a + x.remaining, 0);
-    const settled = d.status !== "cancelled" && remaining === 0;
-    const seenAt = seen[d.id] || null;
-    const dueAt = seenAt ? new Date(Date.parse(seenAt) + d.windowHours * 36e5).toISOString() : null;
-    const live = d.status !== "cancelled" && !settled;
-    const overdue = live && !!dueAt && nowMs > Date.parse(dueAt);
-    const isBlocked = live && (d.suspended || overdue);
-    if (isBlocked) blocked.add(d.wallet);
-    if (live) {
-      const m = owed.get(d.wallet) || owed.set(d.wallet, /* @__PURE__ */ new Map()).get(d.wallet);
-      for (const x of items) if (x.remaining) m.set(x.key, (m.get(x.key) || 0) + x.remaining);
+  const consumed = [], paid = /* @__PURE__ */ new Map(), committed = /* @__PURE__ */ new Map(), reserved = /* @__PURE__ */ new Map(), outstanding = [];
+  for (const p of all) {
+    const to = destAddress(p.d.dest), lk = `${p.d.id}#${p.line}`;
+    committed.set(lk, (committed.get(lk) || 0) + p.qty);
+    let need = p.qty;
+    for (const a of pools.get(`${p.d.wallet}>${to}>${p.key}`) || []) {
+      if (need <= 0) break;
+      if (a.at < p.at || a.left <= 0) continue;
+      const use = Math.min(need, a.left);
+      a.left -= use;
+      need -= use;
+      consumed.push({ tx: a.tx, key: p.key, from: p.d.wallet, to, amount: use });
+      paid.set(lk, (paid.get(lk) || 0) + use);
     }
+    if (need > 0) {
+      const m = reserved.get(p.d.wallet) || reserved.set(p.d.wallet, /* @__PURE__ */ new Map()).get(p.d.wallet);
+      m.set(p.key, (m.get(p.key) || 0) + need);
+      const o = outstanding.find((x) => x.debt === p.d.id && x.key === p.key);
+      if (o) o.qty += need;
+      else outstanding.push({ debt: p.d.id, wallet: p.d.wallet, key: p.key, dest: p.d.dest, qty: need });
+    }
+  }
+  const blocked = /* @__PURE__ */ new Set();
+  const out = debts.map((d) => {
+    const items = d.items.map((it, i) => {
+      const pd = Math.min(it.qty, paid.get(`${d.id}#${i}`) || 0), cm = Math.min(it.qty, committed.get(`${d.id}#${i}`) || 0);
+      return __spreadProps(__spreadValues({}, it), { paid: pd, committed: cm, remaining: it.qty - pd, need: it.qty - cm });
+    });
+    const remaining = items.reduce((a, x) => a + x.remaining, 0);
+    const settled = live(d) && remaining === 0;
+    const seenAt = seen[d.id] || null, rounds = (settlements[d.id] || []).length;
+    const dueAt = seenAt ? new Date(Date.parse(seenAt) + d.windowHours * 36e5).toISOString() : null;
+    const open = live(d) && !settled;
+    const overdue = open && !!dueAt && nowMs > Date.parse(dueAt);
+    const isBlocked = open && (d.suspended || overdue);
+    if (isBlocked) blocked.add(d.wallet);
     return __spreadProps(__spreadValues({}, d), {
       items,
       remaining,
@@ -741,10 +759,11 @@ function debtStatus(debts, seen, transfers, nowMs) {
       dueAt,
       overdue,
       blocked: isBlocked,
-      state: d.status === "cancelled" ? "cancelled" : settled ? "settled" : isBlocked ? d.suspended ? "suspended" : "overdue" : seenAt ? "notified" : "not seen yet"
+      rounds,
+      state: !live(d) ? "cancelled" : settled ? "settled" : isBlocked ? d.suspended ? "suspended" : "overdue" : seenAt ? "notified" : "not seen yet"
     });
   });
-  return { debts: out, consumed, blocked, owed };
+  return { debts: out, consumed, blocked, reserved, outstanding };
 }
 function transfersLessDebts(transfers, consumed) {
   if (!consumed.length) return transfers;
@@ -761,33 +780,70 @@ function transfersLessDebts(transfers, consumed) {
     return __spreadProps(__spreadValues({}, t), { amount: (Number(t.amount) || 0) - use });
   }).filter((t) => t.amount > 0);
 }
-function settleFirst(owedMap, held) {
-  const out = [];
-  for (const [key, rem] of owedMap || []) {
-    const h = held.get(key) || 0;
-    if (h > 0) out.push({ key, qty: Math.min(h, rem) });
-  }
-  return out;
+function settlementPlan(debts, avail) {
+  const left = new Map(avail), plan = [];
+  for (const d of debts) d.items.forEach((it, line) => {
+    if (it.need <= 0 || it.group) return;
+    const max = Math.max(0, Math.min(it.need, left.get(it.key) || 0));
+    left.set(it.key, (left.get(it.key) || 0) - max);
+    plan.push({ debt: d.id, line, group: false, key: it.key, max, need: it.need });
+  });
+  for (const d of debts) d.items.forEach((it, line) => {
+    if (it.need <= 0 || !it.group) return;
+    const have = Object.fromEntries(it.keys.filter((k) => (left.get(k) || 0) > 0).map((k) => [k, left.get(k)]));
+    const max = Math.min(it.need, Object.values(have).reduce((a, n) => a + n, 0));
+    plan.push({ debt: d.id, line, group: true, keys: it.keys, label: it.label, avail: have, max, need: it.need });
+  });
+  return plan;
 }
-function ackMessage(d, wallet, issuedAt, fmt) {
-  const owe = d.items.filter((x) => x.remaining > 0).map((x) => `  ${x.remaining} \xD7 ${x.name || x.key}`).join("\n");
-  return [
-    "thr33som3s: debt acknowledgement",
-    "",
-    `wallet: ${wallet}`,
-    `I owe, to ${d.destLabel || d.dest}:`,
-    owe,
-    "",
-    `for: ${d.eventName || d.event || "thr33som3s"}`,
-    `why: ${d.reason}`,
-    "",
-    `I have until ${fmt(d.dueAt)} to send it.`,
+function checkPicks(plan, picks, avail) {
+  const left = new Map(avail), out = [], problems = [];
+  for (const p of plan) if (!p.group && p.max > 0) {
+    out.push({ debt: p.debt, line: p.line, key: p.key, qty: p.max });
+    left.set(p.key, (left.get(p.key) || 0) - p.max);
+  }
+  for (const p of plan.filter((x) => x.group)) {
+    const mine = (Array.isArray(picks) ? picks : []).filter((x) => x && x.debt === p.debt && Number(x.line) === p.line).map((x) => ({ key: String(x.key), qty: dWhole(x.qty, 0, 0) })).filter((x) => x.qty > 0);
+    let sum = 0;
+    for (const x of mine) {
+      if (!p.keys.includes(x.key)) {
+        problems.push(`${x.key} doesn't count toward ${p.label}`);
+        continue;
+      }
+      if ((left.get(x.key) || 0) < x.qty) {
+        problems.push(`you can't commit ${x.qty} of ${x.key}: you have ${Math.max(0, left.get(x.key) || 0)} to use`);
+        continue;
+      }
+      left.set(x.key, left.get(x.key) - x.qty);
+      sum += x.qty;
+      out.push({ debt: p.debt, line: p.line, key: x.key, qty: x.qty });
+    }
+    if (sum !== p.max) problems.push(`${p.label}: commit exactly ${p.max} (you have ${sum})`);
+  }
+  return { picks: out, problems: [...new Set(problems)] };
+}
+function settleMessage(debts, picks, wallet, issuedAt, name, fmt) {
+  const out = ["thr33som3s: debt settlement", "", `wallet: ${wallet}`, ""];
+  for (const d of debts) {
+    const mine = picks.filter((p) => p.debt === d.id);
+    out.push(`for: ${d.eventName || d.event || "thr33som3s"}`, `why: ${d.reason}`, `to: ${d.destLabel || d.dest}`);
+    out.push(mine.length ? "I commit now:" : "I commit now: nothing (I hold none of it)");
+    for (const p of mine) out.push(`  ${p.qty} \xD7 ${name(p.key)}`);
+    const left = d.items.map((it, i) => ({ it, n: it.need - mine.filter((p) => p.line === i).reduce((a, p) => a + p.qty, 0) })).filter((x) => x.n > 0);
+    out.push(left.length ? "still owed after this:" : "nothing more to commit: it's settled once what I commit arrives.");
+    for (const { it, n } of left) out.push(`  ${n} \xD7 ${it.group ? it.label : name(it.key)}`);
+    out.push("");
+  }
+  const due = debts.map((d) => d.dueAt).filter(Boolean).sort()[0];
+  out.push(
+    `I have until ${fmt(due)} to send what I commit and settle the rest.`,
     "If I don't settle it by then, all of my 3v3nt play is blocked and my pending mints are withheld",
     "(they won't be minted or show in my collection) until the debt is settled.",
     "",
     `signed: ${issuedAt}`,
     "Signing is free and moves nothing."
-  ].join("\n");
+  );
+  return out.join("\n");
 }
 var STORE_ID = "10hplc8h_AOXz_w9VOxVc9Fg_Tp97Gqg-tNi-dpCzbaQ";
 var LEDGER_ID = "1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM";
@@ -875,19 +931,26 @@ function debtsAll_(eventRows, commitments, transferRows) {
   }).filter(function(d) {
     return d.id;
   });
-  var seen = {}, acked = {};
+  var seen = {}, settlements = {};
   commitments.forEach(function(r) {
     var ph = String(r[0]), w = String(r[1]).toLowerCase();
     list.forEach(function(d) {
       if (d.wallet !== w) return;
       if (ph === seenPhase(d.id) && !seen[d.id]) seen[d.id] = r[2];
-      if (ph === ackPhase(d.id) && !acked[d.id]) acked[d.id] = r[2];
+      if (ph.indexOf("debtpay:" + d.id + ":") === 0) {
+        var p = {};
+        try {
+          p = JSON.parse(r[3] || "{}");
+        } catch (e) {
+        }
+        (settlements[d.id] = settlements[d.id] || []).push({ at: r[2], picks: p.picks || [] });
+      }
     });
   });
   var transfers = transferRows.map(function(r) {
     return { key: r[1] + ":" + r[3], from: String(r[4]).toLowerCase(), to: String(r[5]).toLowerCase(), amount: Number(r[6]) || 0, time: r[9], tx: r[10] };
   });
-  return { list, acked, status: debtStatus(list, seen, transfers, Date.now()) };
+  return { list, settlements, status: debtStatus(list, seen, settlements, transfers, Date.now()) };
 }
 function debtsTab_(debts, d, ss) {
   var sh = ss.getSheetByName("debts");
@@ -904,7 +967,7 @@ function debtsTab_(debts, d, ss) {
   var names = {}, colls = {};
   debts.list.forEach(function(x) {
     x.items.forEach(function(it) {
-      colls[it.key.split(":")[0]] = 1;
+      if (!it.group) colls[it.key.split(":")[0]] = 1;
     });
   });
   Object.keys(colls).forEach(function(coll) {
@@ -919,7 +982,7 @@ function debtsTab_(debts, d, ss) {
   var rows = [
     ["debts: as of " + when_((/* @__PURE__ */ new Date()).toISOString()) + ". blocked collectors' pending mints are flagged 'blocked: debt' in the ledger's pending tab. Updates itself every 5 minutes."],
     [],
-    ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / total)", "still owed", "created", "told", "due", "acknowledged", "window (hours)"]
+    ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / committed / total)", "still owed", "created", "told", "due", "settlements signed", "window (hours)"]
   ];
   debts.status.debts.slice().sort(function(a, b) {
     return a.createdAt < b.createdAt ? 1 : -1;
@@ -932,13 +995,15 @@ function debtsTab_(debts, d, ss) {
       x.reason,
       DEBT_WALLETS[x.dest] ? x.dest : prof[x.dest] || x.destName || x.dest,
       x.items.map(function(it) {
-        return (names[it.key] || it.key) + ": " + it.paid + " / " + it.qty;
+        return (it.group ? it.label : names[it.key] || it.key) + ": " + it.paid + " / " + it.committed + " / " + it.qty;
       }).join(" | "),
       x.remaining,
       when_(x.createdAt),
       when_(x.seenAt),
       when_(x.dueAt),
-      debts.acked[x.id] ? when_(debts.acked[x.id]) : "",
+      (debts.settlements[x.id] || []).map(function(s) {
+        return when_(s.at);
+      }).join(" | "),
       x.windowHours
     ]);
   });

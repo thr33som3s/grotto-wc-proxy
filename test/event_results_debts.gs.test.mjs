@@ -15,7 +15,8 @@ const books = {
     events: [["id", "status", "config"], ["n6", "published", JSON.stringify(cfg)], ["debts-ledger", "debts", JSON.stringify(debts)]],
     profiles: [["wallet", "c", "u", "profile_json"], [A, "", "", JSON.stringify({ username: "Deano" })]],
     commitments: [["phase", "wallet", "submitted_at", "payload_json"],
-      ["debtseen:d-test-a1", A, "2026-12-29T17:00:00.000Z", "{}"], ["debtack:d-test-a1", A, "2026-12-29T17:05:00.000Z", "{}"],
+      ["debtseen:d-test-a1", A, "2026-12-29T17:00:00.000Z", "{}"],
+      ["debtpay:d-test-a1:1", A, "2026-12-29T17:05:00.000Z", JSON.stringify({ picks: [{ line: 0, key: "bulk:214102", qty: 50 }] })],
       ["event:n6", A, "2026-12-30T06:00:00.000Z", JSON.stringify({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: "bulk:214102", qty: 70 }] })]],
   },
   "1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM": {
@@ -44,9 +45,9 @@ const ev = JSON.parse(JSON.stringify(written["6th day (n6)"].v)).map((r) => r.ma
 const deano = ev.find((r) => r[0] === "Deano");
 assert.deepEqual(deano.slice(3, 9), ["2", "0", "5", "0", "70", "20"], "committed 70, but only the 20 left after the debt count for night 6");
 const dt = JSON.parse(JSON.stringify(written.debts.v)).map((r) => r.map(String));
-assert.deepEqual(dt[2], ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / total)", "still owed", "created", "told", "due", "acknowledged", "window (hours)"]);
+assert.deepEqual(dt[2], ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / committed / total)", "still owed", "created", "told", "due", "settlements signed", "window (hours)"]);
 const rowA = dt.find((r) => r[1] === A), rowB = dt.find((r) => r[1] === B);
-assert.deepEqual([rowA[0], rowA[2], rowA[3], rowA[5], rowA[6], rowA[7], rowA[11] !== ""], ["Deano", "overdue", "4th day of x-mas", "333burn", "V102: 50 / 50 | V119: 0 / 40", "40", true]);
+assert.deepEqual([rowA[0], rowA[2], rowA[3], rowA[5], rowA[6], rowA[7], rowA[11] !== ""], ["Deano", "overdue", "4th day of x-mas", "333burn", "V102: 50 / 50 / 50 | V119: 0 / 0 / 40", "40", true]);
 assert.deepEqual([rowB[2], rowB[7], rowB[9]], ["not seen yet", "5", ""]);
 const pend = books["1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM"].pending.map((r) => r[8] || "");
 assert.deepEqual(pend, ["blocked", "blocked: debt", ""], "only the blocked collector's pending rows are flagged");

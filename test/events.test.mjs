@@ -726,20 +726,18 @@ test("riddle judge reply parsing: cut-off, padded and mixed replies", async () =
   } finally { globalThis.fetch = real; delete process.env.ANTHROPIC_API_KEY; }
 });
 
-test("debts: thr33s creates one; the collector is told (window starts), must send what they hold, sign for the rest; payment never double counts; overdue blocks", async () => {
+test("debts: thr33s creates one (exact + any-of-a-group); told on opening; ONE signed settlement sets tokens aside at once; only committed picks pay; overdue blocks", async () => {
   const W = ethers.Wallet.createRandom(), A = W.address.toLowerCase(), FRIEND = ethers.Wallet.createRandom().address.toLowerCase();
   globalThis.__profiles = [{ wallet: A, username: "debtor" }, { wallet: FRIEND, username: "friend" }];
   const BURN = "0x3d373231a0a60bb6203fd1a91e3f058100c2244d";
-  const ins = ["univ3rs3:41", "univ3rs3:42"];
-  const raw = (id, opens, closes) => ({ id, name: id, status: "published", window: { opens, closes }, tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 1, m: 1 }] });
+  const ins = ["univ3rs3:41", "univ3rs3:42", "univ3rs3:43"];
+  const raw = (id, opens, closes) => ({ id, name: id, status: "published", window: { opens, closes }, tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 1, m: 1, label: "any inserts" }] });
   mock.timers.setTime(Date.parse("2026-11-13T09:00:00Z"));
   assert.equal((await call("POST", {}, { phase: "build3r", config: raw("db-old", "2026-11-13T10:00:00Z", "2026-11-13T12:00:00Z") }, ARTIST)).code, 200);
   assert.equal((await call("POST", {}, { phase: "build3r", config: raw("db-new", "2026-11-13T16:00:00Z", "2026-11-20T16:00:00Z") }, ARTIST)).code, 200);
-  // the reserved id can't be a 3v3nt
   assert.match((await call("POST", {}, { phase: "build3r", config: raw("debts-ledger", "2026-11-13T16:00:00Z", "2026-11-20T16:00:00Z") }, ARTIST)).j.error, /reserved/);
-  sheets.holdings = [...sheets.holdings, ["univ3rs3", "41", A, "30"], ["univ3rs3", "42", A, "100"]];
-  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
-  // an entry in the old 3v3nt that never sent: a suggestion
+  sheets.holdings = [...sheets.holdings, ["univ3rs3", "41", A, "60"], ["univ3rs3", "42", A, "30"], ["univ3rs3", "43", A, "20"]];
+  const resetL = async () => (await import("../api/_lib/ledger.js")).resetLedgerMemo(); await resetL();
   mock.timers.setTime(Date.parse("2026-11-13T11:00:00Z"));
   const enter = async (id, burn) => { const prep = await call("POST", {}, { phase: "event", id, burn }, A); if (prep.code !== 200) return prep;
     return call("POST", {}, { phase: "event", id, burn, issuedAt: prep.j.issuedAt, signature: await W.signMessage(prep.j.message) }, A); };
@@ -749,69 +747,66 @@ test("debts: thr33s creates one; the collector is told (window starts), must sen
   let v = (await call("GET", { phase: "debts" }, null, ARTIST)).j;
   const sug = v.suggestions.find((x) => x.event === "db-old" && x.wallet === A);
   assert.deepEqual([sug.key, sug.dest, sug.qty, sug.username], [ins[0], "333burn", 25, "debtor"]);
-  assert.ok(v.profiles.some((p) => p.username === "friend")); assert.ok(!v.events.some((e) => e.id === "debts-ledger"));
-  // destination must be 333burn, 3vault or a claimed username
-  assert.match((await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, items: [{ key: ins[0], qty: 25 }], dest: "0x" + "1".repeat(40), event: "db-old", reason: "x" } }, ARTIST)).j.error, /claimed username/);
-  v = (await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, items: [{ key: ins[0], qty: 25 }, { key: ins[1], qty: 10 }], dest: "333burn", event: "db-old", reason: "committed on Nov 13, never sent" } }, ARTIST)).j;
+  const grp = v.groups.find((g) => g.event === "db-old"); assert.deepEqual(grp.keys, ins); assert.match(grp.label, /db-old: any inserts/);
+  assert.match((await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, items: [{ key: ins[0], qty: 1 }], dest: "0x" + "1".repeat(40), reason: "x" } }, ARTIST)).j.error, /claimed username/);
+  // thr33s turns the suggestion into "any 25 inserts except #41" plus an exact line of 10 × #43
+  v = (await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, dest: "333burn", event: "db-old", reason: "committed on Nov 13, never sent",
+    items: [{ group: true, keys: grp.keys, except: [ins[0]], qty: 25, label: "any 25 other inserts", from: grp.id }, { key: ins[2], qty: 10 }] } }, ARTIST)).j;
   const debt = v.debts[0];
-  assert.deepEqual([debt.state, debt.username, debt.eventName, debt.remaining], ["not seen yet", "debtor", "db-old", 35]);
-  assert.ok(!v.suggestions.some((x) => x.event === "db-old" && x.wallet === A && x.key === ins[0]), "a debt covers the suggestion");
-  assert.ok(!(await call("GET", { phase: "events", all: "1" }, null, ARTIST)).j.events.some((e) => e.id === "debts-ledger"));
-  assert.equal((await call("GET", { phase: "event", id: "debts-ledger" }, null, ARTIST)).code, 404);
-  // the collector opens the new 3v3nt: told, window starts (the mock store stamps 2026-11-13T17:00Z), must send what they hold
+  assert.deepEqual([debt.state, debt.username, debt.eventName, debt.remaining, debt.items[0].count, debt.items[0].label], ["not seen yet", "debtor", "db-old", 35, 2, "any 25 other inserts"]);
+  assert.ok(!v.suggestions.some((x) => x.event === "db-old" && x.wallet === A), "covered by a debt from that 3v3nt");
+  // told on opening: window starts (the mock store stamps 2026-11-13T17:00Z); the plan: 10 × #43 exact, then 25 of #42/#43 (10 #43 left + 30 #42)
   mock.timers.setTime(Date.parse("2026-11-13T17:00:00Z"));
   let g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.equal(g.debts.length, 1); assert.equal(g.debts[0].reason, "committed on Nov 13, never sent"); assert.equal(g.debts[0].destLabel, "333burn");
-  assert.equal(g.debts[0].dueAt, "2026-11-20T17:00:00.000Z"); assert.equal(g.debtBlocked, false);
-  assert.deepEqual(g.debtSend.map((x) => [x.key, x.qty]), [[ins[0], 25], [ins[1], 10]]);
-  assert.equal(g.debts[0].needsAck, false, "what they hold covers it");
-  let e = await call("POST", {}, { phase: "event", id: "db-new", burn: [{ key: ins[1], qty: 5 }] }, A);
+  assert.equal(g.debts.length, 1); assert.equal(g.debts[0].dueAt, "2026-11-20T17:00:00.000Z"); assert.equal(g.debtNeedsSettle, true); assert.equal(g.debtBlocked, false);
+  assert.deepEqual(g.debtPlan.map((p) => [p.line, p.group, p.max]), [[1, false, 10], [0, true, 25]]);
+  assert.deepEqual(g.debtPlan[1].avail.map((x) => [x.key, x.n]), [[ins[1], 30], [ins[2], 10]]);
+  // no entry before the settlement
+  let e = await call("POST", {}, { phase: "event", id: "db-new", burn: [{ key: ins[0], qty: 5 }] }, A);
   assert.equal(e.code, 409); assert.match(e.j.error, /settle your debt first/);
-  // they send 25 of #41 and 10 of #42 to 333burn; #41 balance drops to 5... say they only had 25 more of #41 to send: send all
-  sheets.transfers.push(["ethereum", "univ3rs3", "", "41", A, BURN, "25", "transfer", "1", "2026-11-13T17:10:00Z", "0xd1"]);
-  sheets.holdings = sheets.holdings.map((r) => (r[2] === A && r[1] === "41" ? [r[0], r[1], r[2], "5"] : r));
-  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  // picks that don't add up are refused; then the real settlement, signed once
+  assert.match((await call("POST", {}, { phase: "debts", action: "settle", picks: [{ debt: debt.id, line: 0, key: ins[1], qty: 20 }] }, A)).j.error, /commit exactly 25/);
+  assert.match((await call("POST", {}, { phase: "debts", action: "settle", picks: [{ debt: debt.id, line: 0, key: ins[0], qty: 25 }] }, A)).j.error, /doesn't count/);
+  const picks = [{ debt: debt.id, line: 0, key: ins[1], qty: 20 }, { debt: debt.id, line: 0, key: ins[2], qty: 5 }];
+  const sp = await call("POST", {}, { phase: "debts", action: "settle", picks }, A);
+  assert.equal(sp.code, 200, JSON.stringify(sp.j));
+  assert.match(sp.j.message, /for: db-old\nwhy: committed on Nov 13, never sent\nto: 333burn\nI commit now:\n  10 × .*\n  20 × .*\n  5 × .*\nnothing more to commit/);
+  assert.match(sp.j.message, /I have until Fri, Nov 20, 2026, 12:00 PM EST to send what I commit and settle the rest\./);
+  assert.equal((await call("POST", {}, { phase: "debts", action: "settle", picks, issuedAt: sp.j.issuedAt, signature: await ethers.Wallet.createRandom().signMessage(sp.j.message) }, A)).code, 400);
+  assert.equal((await call("POST", {}, { phase: "debts", action: "settle", picks, issuedAt: sp.j.issuedAt, signature: await W.signMessage(sp.j.message) }, A)).code, 201);
+  // set aside at once: balances drop, the 3v3nt opens to them, and nothing more is asked
   g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.deepEqual(g.debts[0].items.map((x) => [x.key, x.paid, x.remaining]), [[ins[0], 25, 0], [ins[1], 0, 10]]);
-  assert.deepEqual(g.debtSend.map((x) => [x.key, x.qty]), [[ins[1], 10]]);
-  // #42: they move away all but 4 (so they can't cover the 10): send the 4, sign for the rest
-  sheets.holdings = sheets.holdings.map((r) => (r[2] === A && r[1] === "42" ? [r[0], r[1], r[2], "4"] : r)); (await import("../api/_lib/ledger.js")).resetLedgerMemo();
-  g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.deepEqual(g.debtSend.map((x) => [x.key, x.qty]), [[ins[1], 4]]); assert.equal(g.debts[0].needsAck, true);
-  sheets.transfers.push(["ethereum", "univ3rs3", "", "42", A, BURN, "4", "transfer", "1", "2026-11-13T17:20:00Z", "0xd2"]);
-  sheets.holdings = sheets.holdings.map((r) => (r[2] === A && r[1] === "42" ? [r[0], r[1], r[2], "0"] : r)); (await import("../api/_lib/ledger.js")).resetLedgerMemo();
-  e = await call("POST", {}, { phase: "event", id: "db-new", burn: [{ key: ins[0], qty: 5 }] }, A);
-  assert.equal(e.code, 409); assert.match(e.j.error, /sign the debt acknowledgement first/);
-  // the acknowledgement
-  const ap = await call("POST", {}, { phase: "debts", action: "ack", id: debt.id }, A);
-  assert.equal(ap.code, 200);
-  assert.match(ap.j.message, /I owe, to 333burn:\n  6 × /); assert.match(ap.j.message, /for: db-old/); assert.match(ap.j.message, /why: committed on Nov 13, never sent/);
-  assert.match(ap.j.message, /I have until Fri, Nov 20, 2026, 12:00 PM EST to send it\./); assert.match(ap.j.message, /3v3nt play is blocked and my pending mints are withheld/);
-  assert.equal((await call("POST", {}, { phase: "debts", action: "ack", id: debt.id, issuedAt: ap.j.issuedAt, signature: await ethers.Wallet.createRandom().signMessage(ap.j.message) }, A)).code, 400);
-  assert.equal((await call("POST", {}, { phase: "debts", action: "ack", id: debt.id, issuedAt: ap.j.issuedAt, signature: await W.signMessage(ap.j.message) }, A)).code, 201);
-  g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.equal(g.debts[0].acked, true); assert.equal(g.debts[0].needsAck, false);
-  // now they can enter with what's left (#41: 5)
-  const ok = await enter("db-new", [{ key: ins[0], qty: 5 }]);
+  assert.equal(g.debtNeedsSettle, false); assert.deepEqual(g.balances, { [ins[0]]: 60, [ins[1]]: 10, [ins[2]]: 5 });
+  assert.deepEqual(g.debtSend.map((x) => [x.key, x.qty]), [[ins[2], 15], [ins[1], 20]]);
+  // can't commit set-aside tokens to the 3v3nt
+  e = await call("POST", {}, { phase: "event", id: "db-new", burn: [{ key: ins[1], qty: 15 }] }, A);
+  assert.equal(e.code, 422);
+  const ok = await enter("db-new", [{ key: ins[0], qty: 60 }, { key: ins[1], qty: 10 }]);
   assert.equal(ok.code, 201, JSON.stringify(ok.j));
-  // the #41 arrival that paid the debt doesn't count for this 3v3nt; a later send does
+  // arrivals: #42 x 30 in one transfer: 20 pay the debt (committed), 10 count for the 3v3nt; #41 x 60 all the 3v3nt's
+  sheets.transfers.push(["ethereum", "univ3rs3", "", "42", A, BURN, "30", "transfer", "1", "2026-11-13T18:00:00Z", "0xs1"]);
+  sheets.transfers.push(["ethereum", "univ3rs3", "", "41", A, BURN, "60", "transfer", "1", "2026-11-13T18:00:00Z", "0xs1"]);
+  await resetL();
   g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.equal(g.sent[`${ins[0]}>333burn`], 0);
-  sheets.transfers.push(["ethereum", "univ3rs3", "", "41", A, BURN, "5", "transfer", "1", "2026-11-13T18:00:00Z", "0xd3"]); (await import("../api/_lib/ledger.js")).resetLedgerMemo();
-  g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
-  assert.equal(g.sent[`${ins[0]}>333burn`], 5);
-  // overdue: blocked; thr33s can shorten the window or suspend
+  assert.equal(g.sent[`${ins[1]}>333burn`], 10); assert.equal(g.sent[`${ins[0]}>333burn`], 60);
+  assert.deepEqual(g.debts[0].items.map((x) => [x.paid, x.committed, x.remaining]), [[20, 25, 5], [0, 10, 10]]);
+  // overdue: blocked, pending withheld; thr33s can shorten the window or suspend; cancel lifts it
   v = (await call("POST", {}, { phase: "debts", action: "update", id: debt.id, windowHours: 24 }, ARTIST)).j;
   assert.equal(v.debts[0].dueAt, "2026-11-14T17:00:00.000Z");
   mock.timers.setTime(Date.parse("2026-11-14T17:00:01Z"));
   v = (await call("GET", { phase: "debts" }, null, ARTIST)).j; assert.equal(v.debts[0].state, "overdue");
   g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j; assert.equal(g.debtBlocked, true); assert.deepEqual(g.pendingBalances, {});
-  // cancelled: nothing owed, not blocked
   v = (await call("POST", {}, { phase: "debts", action: "cancel", id: debt.id }, ARTIST)).j; assert.equal(v.debts[0].state, "cancelled");
   g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j; assert.equal(g.debts, undefined);
-  // dismissing a suggestion; suspending
-  v = (await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, items: [{ key: ins[1], qty: 1 }], dest: FRIEND, reason: "owed to friend" } }, ARTIST)).j;
+  // a debt owed to a collector; holding none: the settlement is just the acknowledgement
+  v = (await call("POST", {}, { phase: "debts", action: "create", debt: { wallet: A, items: [{ key: "univ3rs3:99", qty: 3 }], dest: FRIEND, reason: "owed to friend" } }, ARTIST)).j;
   assert.equal(v.debts[0].destLabel, "friend");
+  g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j;
+  assert.equal(g.debtNeedsSettle, true); assert.deepEqual(g.debtPlan.map((p) => p.max), [0]);
+  const ack = await call("POST", {}, { phase: "debts", action: "settle", picks: [] }, A);
+  assert.match(ack.j.message, /to: friend\nI commit now: nothing \(I hold none of it\)\nstill owed after this:\n  3 × /);
+  assert.equal((await call("POST", {}, { phase: "debts", action: "settle", picks: [], issuedAt: ack.j.issuedAt, signature: await W.signMessage(ack.j.message) }, A)).code, 201);
+  g = (await call("GET", { phase: "event", id: "db-new" }, null, A)).j; assert.equal(g.debtNeedsSettle, false);
   v = (await call("POST", {}, { phase: "debts", action: "update", id: v.debts[0].id, suspended: true }, ARTIST)).j; assert.equal(v.debts[0].state, "suspended");
   delete globalThis.__profiles;
 });

@@ -12,7 +12,7 @@ import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
 import { judgeReady, judgeGuess } from "./_lib/judge.js";
-import { DEBTS_ID, DEBT_WALLETS, seenPhase, ackPhase, ackMessage, cleanDebt, debtStatus, transfersLessDebts, settleFirst } from "./_lib/debts.js";
+import { DEBTS_ID, DEBT_WALLETS, seenPhase, payPhase, cleanDebt, debtStatus, transfersLessDebts, settlementPlan, checkPicks, settleMessage } from "./_lib/debts.js";
 import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, answerCorrect, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
@@ -372,6 +372,7 @@ async function events(req, res, phase, wallet, KEY) {
   const priorCfgsOf = async () => Object.fromEntries((await Promise.all((cfg.resets || []).map(async (r) => [r.from, await loadEvent(r.from)]))).filter(([, c]) => c));
   // Debts: this collector's, once per request. A blocked collector's pending editions can't be committed.
   let dnMemo = null; const myDebts = (w) => (dnMemo = dnMemo || debtsNow(KEY, w));
+  const holdings0 = () => readHoldings(KEY);
   const pendingOf = async (w) => ((await myDebts(w)).status.blocked.has(w) ? new Map() : new Map((await readPending(KEY)).filter((x) => x.wallet === w && x.remaining > 0).map((x) => [x.key, x.remaining])));
   // Pay: editions committed so far by everyone (for the first-come, first-served total).
   const payTaken = async () => ((await store("list_commitments", { phase: stored })).commitments || []).reduce((a, c) => a + (Number(c.payload?.pay) || 0), 0);
@@ -398,7 +399,8 @@ async function events(req, res, phase, wallet, KEY) {
       out.held = heldIn(cfg, hrows, wallet);
       out.heldCounts = Object.fromEntries(heldCounts(cfg, hrows, wallet));
       const movable = new Set([...roleKeys(cfg, "burn"), ...roleKeys(cfg, "vault")]);
-      out.balances = Object.fromEntries(holdings.filter((h) => h.wallet === wallet && movable.has(h.key) && h.balance > 0).map((h) => [h.key, h.balance]));
+      const setAside = (await myDebts(wallet)).status.reserved.get(wallet) || new Map();   // committed to a debt: not usable here
+      out.balances = Object.fromEntries(holdings.filter((h) => h.wallet === wallet && movable.has(h.key) && h.balance - (setAside.get(h.key) || 0) > 0).map((h) => [h.key, h.balance - (setAside.get(h.key) || 0)]));
       const prior = await priorOf(wallet);
       const ex = await excludedOf(wallet, prior);
       // pending editions can be committed to burn/vault too: they add to the balance, shown apart
@@ -458,17 +460,12 @@ async function events(req, res, phase, wallet, KEY) {
     catch (e) { console.error(e); return res.status(503).json({ error: `your guess couldn't be checked just now, so it wasn't counted. try again in a moment. [${String(e.message || e).replace(/sk-[\w-]+/g, "[key]").slice(0, 200)}]` }); }
     return res.status(200).json({ answer: g.ok ? "correct" : "wrong", guess: g.answer, locked: true });
   }
-  // Debts first (thr33s, Dec 29): blocked collectors can't enter, and nobody enters while holding tokens they owe.
+  // Debts first (thr33s, Dec 29): blocked collectors can't enter, and nobody enters until they've signed a settlement
+  // committing everything they hold toward what they owe (tokens committed there are set aside from every 3v3nt).
   {
     const dn = await myDebts(wallet);
     if (dn.status.blocked.has(wallet)) return res.status(403).json({ error: "your 3v3nt play is blocked until your debt is settled. see the debt notice for what you owe.", debt: true });
-    const heldNow = new Map((await readHoldings(KEY)).filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
-    if (settleFirst(dn.status.owed.get(wallet), heldNow).length) return res.status(409).json({ error: "settle your debt first: you hold tokens you owe, so send them from the debt notice. if you just sent them, they count after the next ledger update (about 5 minutes).", debt: true });
-    const live = dn.status.debts.filter((d) => d.state !== "cancelled" && d.state !== "settled");
-    if (live.length) {
-      const acked = await debtAcks(live);
-      if (live.some((d) => !acked[d.id])) return res.status(409).json({ error: "sign the debt acknowledgement first: it's in the debt notice.", debt: true });
-    }
+    if ((await debtPlanFor(dn, wallet, holdings0())).needsSettle) return res.status(409).json({ error: "settle your debt first: commit what you hold toward it and sign, in the debt notice.", debt: true });
   }
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
@@ -496,7 +493,8 @@ async function events(req, res, phase, wallet, KEY) {
   payload.heldCounts = Object.fromEntries(payload.hold.map((x) => [x.key, counted.get(x.key) || 0]));
   const heldN = new Map(Object.entries(payload.heldCounts));
   // What can be burned or vaulted: minted editions plus pending ones. The minted ones go now; the rest are committed.
-  const onChain = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
+  const setAside = (await myDebts(wallet)).status.reserved.get(wallet) || new Map();   // committed to a debt: not usable here
+  const onChain = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, Math.max(0, h.balance - (setAside.get(h.key) || 0))]));
   const pend = await pendingOf(wallet);
   const live = TEST_MODE ? { get: () => 999 } : new Map([...new Set([...onChain.keys(), ...pend.keys()])].map((k) => [k, (onChain.get(k) || 0) + (pend.get(k) || 0)]));
   splitPending(payload, TEST_MODE ? new Map([...payload.burn, ...payload.vault].map((x) => [x.key, 999])) : onChain);
@@ -554,7 +552,8 @@ async function owedSends(wallet, KEY) {
 
 // ── Debts ("you owe", api/_lib/debts.js; thr33s, Dec 29) ──────────────────
 // Stored as one row of the store's events tab (id debts-ledger): { debts: [...], dismissed: [suggestion ids] }.
-// When a collector was first told about a debt is stored as a commitment (phase debtseen:<id>), once.
+// When a collector was first told about a debt: a commitment (phase debtseen:<id>), once. Each settlement they sign:
+// a commitment per debt (phase debtpay:<id>:<round>, rounds 1, 2, ...) holding their picks, with the signed text.
 async function loadDebts() {
   const c = await loadEvent(DEBTS_ID);
   return { debts: (c?.debts || []).map((d) => cleanDebt(d, d.createdAt).debt).filter((d) => d.id), dismissed: Array.isArray(c?.dismissed) ? c.dismissed.map(String) : [] };
@@ -565,12 +564,21 @@ async function debtSeen(debts) {
   await Promise.all(debts.map(async (d) => { const c = (await store("get_commitment", { phase: seenPhase(d.id), wallet: d.wallet })).commitment; if (c) out[d.id] = c.submitted_at; }));
   return out;
 }
-// One collector's debts (or everyone's), with what's been paid. Only their own debts decide their allocation.
+async function debtSettlements(debts) {
+  const out = {};
+  await Promise.all(debts.map(async (d) => {
+    const list = [];
+    for (let r = 1; r <= 50; r++) { const c = (await store("get_commitment", { phase: payPhase(d.id, r), wallet: d.wallet })).commitment; if (!c) break; list.push({ at: c.submitted_at, picks: c.payload?.picks || [] }); }
+    out[d.id] = list;
+  }));
+  return out;
+}
+// One collector's debts (or everyone's), with what's been committed and paid.
 async function debtsNow(KEY, onlyWallet = null) {
   const st = await loadDebts();
   const list = onlyWallet ? st.debts.filter((d) => d.wallet === onlyWallet) : st.debts;
-  const [seen, transfers] = await Promise.all([debtSeen(list), list.length ? readTransfers(KEY) : []]);
-  return { ...st, list, seen, status: debtStatus(list, seen, transfers, Date.now()), transfers };
+  const [seen, settlements, transfers] = await Promise.all([debtSeen(list), debtSettlements(list), list.length ? readTransfers(KEY) : []]);
+  return { ...st, list, seen, settlements, status: debtStatus(list, seen, settlements, transfers, Date.now()), transfers };
 }
 async function namesFor(KEY, keys) {
   const colls = [...new Set(keys.map((k) => k.split(":")[0]))];
@@ -578,64 +586,73 @@ async function namesFor(KEY, keys) {
   const all = new Map(lists.flat().map((t) => [t.key, t]));
   return (k) => { const t = all.get(k); return { name: t ? t.name : k, image: t ? t.image || "" : "" }; };
 }
-async function debtAcks(debts) {
-  const out = {};
-  await Promise.all(debts.map(async (d) => { const c = (await store("get_commitment", { phase: ackPhase(d.id), wallet: d.wallet })).commitment; if (c) out[d.id] = c.submitted_at; }));
-  return out;
-}
 const nyTime = (iso) => (iso ? new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }) : "(not set)");
 const destLabel = (d) => (DEBT_WALLETS[d.dest] ? d.dest : d.destName || d.dest);
-// For the collector, on opening a 3v3nt: their live debts (marking any they hadn't seen), what they hold toward them,
-// what they must send before entering, and whether they're blocked.
+const openDebts = (dn) => dn.status.debts.filter((d) => d.state !== "cancelled" && d.state !== "settled");
+// What this collector's next settlement must cover: avail = held on chain less what's already set aside.
+async function debtPlanFor(dn, wallet, holdingsP) {
+  const open = openDebts(dn);
+  if (!open.length) return { open, plan: [], avail: new Map(), needsSettle: false };
+  const holdings = await holdingsP, aside = dn.status.reserved.get(wallet) || new Map();
+  const avail = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, Math.max(0, h.balance - (aside.get(h.key) || 0))]));
+  const plan = settlementPlan(open, avail);
+  // a settlement is due if they hold anything that counts, or a debt still has uncommitted need and they've never signed for it
+  const needsSettle = plan.some((p) => p.max > 0) || open.some((d) => d.items.some((x) => x.need > 0) && d.rounds === 0);
+  return { open, plan, avail, needsSettle };
+}
+// For the collector, on opening a 3v3nt: their open debts (marking any not seen yet, which starts the window), the
+// settlement still to sign (what counts that they hold), what they've committed and still have to send, and whether they're blocked.
 async function debtNotice(dn, wallet, holdings, KEY) {
-  const live = dn.status.debts.filter((d) => d.state !== "cancelled" && d.state !== "settled");
-  if (!live.length) return {};
-  const fresh = live.filter((d) => !d.seenAt);
+  if (!openDebts(dn).length) return {};
+  const fresh = openDebts(dn).filter((d) => !d.seenAt);
   if (fresh.length) {
     const now = new Date().toISOString();
     await Promise.all(fresh.map((d) => store("put_commitment", { phase: seenPhase(d.id), wallet, username: "", payload: { at: now }, signature: "", message: "debt notice seen", index: null })));
     const seen = { ...dn.seen }; for (const d of fresh) seen[d.id] = seen[d.id] || now;
-    dn.status = debtStatus(dn.list, seen, dn.transfers, Date.now()); dn.seen = seen;
+    dn.seen = seen; dn.status = debtStatus(dn.list, seen, dn.settlements, dn.transfers, Date.now());
   }
+  const { open, plan, needsSettle } = await debtPlanFor(dn, wallet, holdings);
   const held = new Map(holdings.filter((h) => h.wallet === wallet).map((h) => [h.key, h.balance]));
-  const nm = await namesFor(KEY, live.flatMap((d) => d.items.map((x) => x.key)));
-  const debts = dn.status.debts.filter((d) => d.state !== "cancelled" && d.state !== "settled").map((d) => ({
+  const keys = [...new Set(open.flatMap((d) => d.items.flatMap((x) => (x.group ? x.keys : [x.key]))))];
+  const nm = await namesFor(KEY, keys);
+  const debts = open.map((d) => ({
     id: d.id, event: d.event, eventName: d.eventName, reason: d.reason, dest: d.dest, destLabel: destLabel(d), createdAt: d.createdAt,
-    seenAt: d.seenAt, dueAt: d.dueAt, state: d.state, blocked: d.blocked, suspended: d.suspended,
-    items: d.items.map((x) => ({ ...x, ...nm(x.key), held: held.get(x.key) || 0 })) }));
-  // to send now: per debt, the owed tokens they hold (a token owed twice is split oldest debt first)
-  const left = new Map(held), send = [];
-  for (const d of debts) for (const x of d.items) { const h = left.get(x.key) || 0, q = Math.min(h, x.remaining); if (q > 0) { send.push({ debt: d.id, key: x.key, dest: d.dest, qty: q, ...nm(x.key) }); left.set(x.key, h - q); } }
-  // what they can't cover with what they hold: they sign an acknowledgement (once per debt)
-  const acked = await debtAcks(live);
-  for (const d of debts) {
-    const covered = send.filter((x) => x.debt === d.id).reduce((a, x) => a + x.qty, 0), owing = d.items.reduce((a, x) => a + x.remaining, 0);
-    d.acked = !!acked[d.id]; d.needsAck = !d.acked && covered < owing;   // what they hold can't cover it all
-  }
-  return { debts, debtSend: send, debtBlocked: dn.status.blocked.has(wallet) };
+    seenAt: d.seenAt, dueAt: d.dueAt, state: d.state, blocked: d.blocked, suspended: d.suspended, rounds: d.rounds,
+    items: d.items.map((x) => (x.group ? { group: true, label: x.label, qty: x.qty, paid: x.paid, committed: x.committed, remaining: x.remaining, need: x.need, count: x.keys.length }
+      : { key: x.key, ...nm(x.key), qty: x.qty, paid: x.paid, committed: x.committed, remaining: x.remaining, need: x.need, held: held.get(x.key) || 0 })) }));
+  return {
+    debts, debtBlocked: dn.status.blocked.has(wallet), debtNeedsSettle: needsSettle,
+    debtPlan: plan.map((p) => (p.group ? { ...p, avail: Object.entries(p.avail).map(([key, n]) => ({ key, n, ...nm(key) })) } : { ...p, ...nm(p.key) })),
+    debtSend: dn.status.outstanding.filter((o) => o.wallet === wallet && open.some((d) => d.id === o.debt)).map((o) => ({ ...o, ...nm(o.key), held: held.get(o.key) || 0 })),
+  };
 }
-// thr33s: every debt and its status, suggestions from unsent burns in closed 3v3nts, and the collectors for the dropdowns.
-// POST { action: "create", debt } | { action: "update", id, windowHours?, suspended?, reason? } | { action: "cancel", id } | { action: "dismiss", sid }
+// thr33s: every debt and its status, suggestions from unsent burns in closed 3v3nts, collectors and 3v3nt groups for the
+// form. POST { action: "create", debt } | { action: "update", id, windowHours?, suspended?, reason? } | { action: "cancel", id } | { action: "dismiss", sid }
+// A collector: POST { action: "settle", picks } -> text to sign; + issuedAt, signature -> stored.
 async function debtsPhase(req, res, wallet, KEY) {
   res.setHeader("Cache-Control", "private, no-store");
-  // a collector signing the acknowledgement of one of their own debts: { action: "ack", id } -> text; + issuedAt, signature -> stored
-  if (req.method === "POST" && body(req).action === "ack") {
+  if (req.method === "POST" && body(req).action === "settle") {
     if (!wallet) return res.status(401).json({ error: "sign in first" });
     const b = body(req), dn = await debtsNow(KEY, wallet);
-    const d = dn.status.debts.find((x) => x.id === b.id && x.state !== "cancelled" && x.state !== "settled");
-    if (!d) return res.status(404).json({ error: "no such debt" });
-    if (!d.seenAt) return res.status(409).json({ error: "open a 3v3nt to see the debt notice first" });
-    if ((await debtAcks([d]))[d.id]) return res.status(200).json({ ok: true, acked: true });
-    const nm = await namesFor(KEY, d.items.map((x) => x.key));
-    const view = { ...d, destLabel: destLabel(d), items: d.items.map((x) => ({ ...x, ...nm(x.key) })) };
-    if (!b.signature) { const issuedAt = new Date().toISOString(); return res.status(200).json({ issuedAt, message: ackMessage(view, wallet, issuedAt, nyTime) }); }
+    const { open, plan, avail, needsSettle } = await debtPlanFor(dn, wallet, readHoldings(KEY));
+    if (!open.length || !needsSettle) return res.status(409).json({ error: "there's nothing to settle right now" });
+    if (open.some((d) => !d.seenAt)) return res.status(409).json({ error: "open a 3v3nt to see the debt notice first" });
+    const { picks, problems } = checkPicks(plan, b.picks, avail);
+    if (problems.length) return res.status(422).json({ error: problems[0], problems });
+    const due = open.filter((d) => d.items.some((x) => x.need > 0));
+    const nm = await namesFor(KEY, picks.map((p) => p.key).concat(due.flatMap((d) => d.items.filter((x) => !x.group).map((x) => x.key))));
+    const view = due.map((d) => ({ ...d, destLabel: destLabel(d) }));
+    const text = (at) => settleMessage(view, picks, wallet, at, (k) => nm(k).name, nyTime);
+    if (!b.signature) { const issuedAt = new Date().toISOString(); return res.status(200).json({ issuedAt, message: text(issuedAt), picks }); }
     const age = Date.now() - Date.parse(b.issuedAt);
-    if (!(age >= -60000 && age <= SIGN_MAX_AGE_MS)) return res.status(400).json({ error: "that signature request expired; sign again" });
-    const message = ackMessage(view, wallet, b.issuedAt, nyTime);
-    if (signerOf(message, b.signature) !== wallet) return res.status(400).json({ error: "signature does not match your wallet (if the debt just changed, sign again)" });
-    const r = await store("put_commitment", { phase: ackPhase(d.id), wallet, username: "", payload: { dueAt: d.dueAt, remaining: d.items.map((x) => ({ key: x.key, remaining: x.remaining })) }, signature: b.signature, message, index: null });
-    if (r && r.ok === false && !(await debtAcks([d]))[d.id]) return res.status(409).json({ error: r.error || "couldn't store it" });
-    return res.status(201).json({ ok: true, acked: true });
+    if (!(age >= -60000 && age <= SIGN_MAX_AGE_MS)) return res.status(400).json({ error: "that signature request expired; review and sign again" });
+    const message = text(b.issuedAt);
+    if (signerOf(message, b.signature) !== wallet) return res.status(400).json({ error: "signature does not match your wallet (if what you hold just changed, review and sign again)" });
+    for (const d of due) {
+      const r = await store("put_commitment", { phase: payPhase(d.id, d.rounds + 1), wallet, username: "", payload: { picks: picks.filter((p) => p.debt === d.id).map(({ line, key, qty }) => ({ line, key, qty })), dueAt: d.dueAt }, signature: b.signature, message, index: null });
+      if (r && r.ok === false) return res.status(409).json({ error: "that settlement was already recorded; reopen the 3v3nt" });
+    }
+    return res.status(201).json({ ok: true, picks });
   }
   if (wallet !== ARTIST_WALLET) return res.status(403).json({ error: "debts are for thr33s" });
   const view = async () => {
@@ -644,8 +661,8 @@ async function debtsPhase(req, res, wallet, KEY) {
     const userOf = new Map(profiles.map((p) => [String(p.wallet).toLowerCase(), p.username]));
     const transfers = dn.transfers.length ? dn.transfers : await readTransfers(KEY);
     const usable = transfersLessDebts(transfers, dn.status.consumed);
-    // suggestions: committed sends that never arrived, in 3v3nts that have closed
-    const taken = new Set(dn.debts.flatMap((d) => d.items.map((x) => `${d.event}|${d.wallet}|${x.key}`)));
+    const taken = new Set(dn.debts.flatMap((d) => d.items.filter((x) => !x.group).map((x) => `${d.event}|${d.wallet}|${x.key}`)));
+    const fromEvent = new Set(dn.debts.map((d) => `${d.event}|${d.wallet}`));
     const suggestions = [];
     for (const c of evs.filter((c) => Date.now() > Date.parse(c.window.closes))) {
       const { commitments = [] } = await store("list_commitments", { phase: storedPhase(`event:${c.id}`) });
@@ -654,19 +671,21 @@ async function debtsPhase(req, res, wallet, KEY) {
         const sent = sentTo(moves(p), w, usable, Date.parse(c.window.opens), Date.parse(c.window.closes));
         for (const v of Object.values(sent)) {
           const unsent = v.qty - v.sent, sid = `${c.id}|${w}|${v.key}|${v.dest}`;
-          if (unsent > 0 && !taken.has(`${c.id}|${w}|${v.key}`) && !dn.dismissed.includes(sid))
+          if (unsent > 0 && !taken.has(`${c.id}|${w}|${v.key}`) && !fromEvent.has(`${c.id}|${w}`) && !dn.dismissed.includes(sid))
             suggestions.push({ sid, event: c.id, eventName: c.name, wallet: w, username: userOf.get(w) || "", key: v.key, dest: v.dest, qty: unsent, committed: v.qty, committedAt: e.submitted_at });
         }
       }
     }
-    const nm = await namesFor(KEY, [...dn.status.debts.flatMap((d) => d.items.map((x) => x.key)), ...suggestions.map((x) => x.key)]);
+    // the groups thr33s can use for "any of a group" lines: every group rule of every published 3v3nt
+    const groups = evs.flatMap((c) => (c.rules || []).filter((r) => r.scope === "group").map((r, i) => ({ id: `${c.id}#${i}`, event: c.id, label: `${c.name}: ${r.label || "group " + (i + 1)}`, keys: r.keys })));
+    const nm = await namesFor(KEY, [...dn.status.debts.flatMap((d) => d.items.flatMap((x) => (x.group ? x.except : [x.key]))), ...suggestions.map((x) => x.key)]);
     return {
-      debts: dn.status.debts.map((d) => ({ ...d, username: userOf.get(d.wallet) || d.username || "", destLabel: destLabel(d), items: d.items.map((x) => ({ ...x, ...nm(x.key) })) }))
+      debts: dn.status.debts.map((d) => ({ ...d, username: userOf.get(d.wallet) || d.username || "", destLabel: destLabel(d),
+        items: d.items.map((x) => (x.group ? { ...x, keys: undefined, count: x.keys.length, exceptNames: x.except.map((k) => nm(k).name) } : { ...x, ...nm(x.key) })) }))
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
       suggestions: suggestions.map((x) => ({ ...x, ...nm(x.key) })),
-      profiles: profiles.filter((p) => p.username).map((p) => ({ wallet: String(p.wallet).toLowerCase(), username: p.username })).sort((a, b) => a.username.toLowerCase() < b.username.toLowerCase() ? -1 : 1),
-      events: evs.map((c) => ({ id: c.id, name: c.name })),
-      wallets: DEBT_WALLETS,
+      profiles: profiles.filter((p) => p.username).map((p) => ({ wallet: String(p.wallet).toLowerCase(), username: p.username })).sort((a, b) => (a.username.toLowerCase() < b.username.toLowerCase() ? -1 : 1)),
+      events: evs.map((c) => ({ id: c.id, name: c.name })), groups, wallets: DEBT_WALLETS,
     };
   };
   if (req.method === "GET") return res.status(200).json(await view());
@@ -693,7 +712,7 @@ async function debtsPhase(req, res, wallet, KEY) {
   } else if (b.action === "dismiss") {
     if (typeof b.sid !== "string" || !b.sid) return res.status(422).json({ error: "which suggestion?" });
     if (!st.dismissed.includes(b.sid)) st.dismissed.push(b.sid);
-  } else return res.status(400).json({ error: "action: create, update, cancel or dismiss" });
+  } else return res.status(400).json({ error: "action: create, update, cancel, dismiss or settle" });
   const r = await saveDebts(st, wallet);
   if (r && r.ok === false) return res.status(409).json({ error: r.error || "couldn't save" });
   return res.status(200).json(await view());

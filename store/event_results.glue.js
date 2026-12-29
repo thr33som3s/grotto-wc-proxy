@@ -60,13 +60,17 @@ function debtsAll_(eventRows, commitments, transferRows) {
   var row = eventRows.filter(function (r) { return String(r[0]) === DEBTS_ID; })[0];
   var cfg = {}; try { cfg = row ? JSON.parse(row[2]) : {}; } catch (e) {}
   var list = (cfg.debts || []).map(function (d) { return cleanDebt(d, d.createdAt).debt; }).filter(function (d) { return d.id; });
-  var seen = {}, acked = {};
+  var seen = {}, settlements = {};
   commitments.forEach(function (r) {
     var ph = String(r[0]), w = String(r[1]).toLowerCase();
-    list.forEach(function (d) { if (d.wallet !== w) return; if (ph === seenPhase(d.id) && !seen[d.id]) seen[d.id] = r[2]; if (ph === ackPhase(d.id) && !acked[d.id]) acked[d.id] = r[2]; });
+    list.forEach(function (d) {
+      if (d.wallet !== w) return;
+      if (ph === seenPhase(d.id) && !seen[d.id]) seen[d.id] = r[2];
+      if (ph.indexOf("debtpay:" + d.id + ":") === 0) { var p = {}; try { p = JSON.parse(r[3] || "{}"); } catch (e) {} (settlements[d.id] = settlements[d.id] || []).push({ at: r[2], picks: p.picks || [] }); }
+    });
   });
   var transfers = transferRows.map(function (r) { return { key: r[1] + ":" + r[3], from: String(r[4]).toLowerCase(), to: String(r[5]).toLowerCase(), amount: Number(r[6]) || 0, time: r[9], tx: r[10] }; });
-  return { list: list, acked: acked, status: debtStatus(list, seen, transfers, Date.now()) };
+  return { list: list, settlements: settlements, status: debtStatus(list, seen, settlements, transfers, Date.now()) };
 }
 function debtsTab_(debts, d, ss) {
   var sh = ss.getSheetByName("debts");
@@ -74,14 +78,14 @@ function debtsTab_(debts, d, ss) {
   sh = sh || ss.insertSheet("debts");
   var prof = {}; d.profiles.forEach(function (r) { try { var u = JSON.parse(r[3]).username; if (u) prof[String(r[0]).toLowerCase()] = u; } catch (e) {} });
   var names = {}, colls = {};
-  debts.list.forEach(function (x) { x.items.forEach(function (it) { colls[it.key.split(":")[0]] = 1; }); });
+  debts.list.forEach(function (x) { x.items.forEach(function (it) { if (!it.group) colls[it.key.split(":")[0]] = 1; }); });
   Object.keys(colls).forEach(function (coll) { var v = d.metadata(coll); if (!v) return; buildCollection(COLLECTIONS.filter(function (x) { return x.key === coll; })[0], v).forEach(function (t) { names[t.key] = t.name; }); });
   var rows = [["debts: as of " + when_(new Date().toISOString()) + ". blocked collectors' pending mints are flagged 'blocked: debt' in the ledger's pending tab. Updates itself every 5 minutes."], [],
-    ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / total)", "still owed", "created", "told", "due", "acknowledged", "window (hours)"]];
+    ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / committed / total)", "still owed", "created", "told", "due", "settlements signed", "window (hours)"]];
   debts.status.debts.slice().sort(function (a, b) { return a.createdAt < b.createdAt ? 1 : -1; }).forEach(function (x) {
     rows.push([prof[x.wallet] || x.wallet, x.wallet, x.state, x.eventName || x.event || "", x.reason, DEBT_WALLETS[x.dest] ? x.dest : (prof[x.dest] || x.destName || x.dest),
-      x.items.map(function (it) { return (names[it.key] || it.key) + ": " + it.paid + " / " + it.qty; }).join(" | "), x.remaining,
-      when_(x.createdAt), when_(x.seenAt), when_(x.dueAt), debts.acked[x.id] ? when_(debts.acked[x.id]) : "", x.windowHours]);
+      x.items.map(function (it) { return (it.group ? it.label : (names[it.key] || it.key)) + ": " + it.paid + " / " + it.committed + " / " + it.qty; }).join(" | "), x.remaining,
+      when_(x.createdAt), when_(x.seenAt), when_(x.dueAt), (debts.settlements[x.id] || []).map(function (s) { return when_(s.at); }).join(" | "), x.windowHours]);
   });
   var width = 13, grid = rows.map(function (r) { return r.concat(Array(width - r.length).fill("")); });
   sh.clearContents(); sh.getRange(1, 1, grid.length, width).setNumberFormat("@").setValues(grid); sh.setFrozenRows(3);
