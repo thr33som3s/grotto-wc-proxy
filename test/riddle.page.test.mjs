@@ -3,7 +3,7 @@
 import { JSDOM } from "jsdom";
 import fs from "fs";
 import assert from "assert/strict";
-const html = fs.readFileSync(new URL("../site/conn3ct_header_v70.html", import.meta.url), "utf8");
+const html = fs.readFileSync(new URL("../site/conn3ct_header_v71.html", import.meta.url), "utf8");
 const js = html.split("<script>")[1].split("</script>")[0];
 const dom = new JSDOM(`<div class="c-view-bar"><button id="view-all"></button><button id="view-mine"></button></div><div id="wallet-pill"><span id="wallet-addr"></span><button id="disconnect-btn"></button></div><input id="search-input"><div id="c-grid"></div><div id="c-lb"><img id="lb-img"><div id="lb-data"></div></div><div id="results-count"></div>`, { runScripts: "outside-only", url: "https://thr33som3s.com/conn3ct" });
 const w = dom.window, d = w.document; w.HTMLElement.prototype.scrollIntoView = () => {};
@@ -35,7 +35,10 @@ assert.match(txt(), /any 10 inserts: 10 → 1 claim · answer the riddle correct
 const setQ = (k, n) => { const x = d.querySelector(`[data-evqty="burn|${k}"]`); x.value = String(n); x.dispatchEvent(new w.Event("input")); };
 setQ(INS[0], 15); assert.match(tot(), /in multiples of 10/);
 // one guess, wrong: locked, normal ratio
-assert.match(txt(), /ONE guess only/);
+assert.match(txt(), /REQUIRED, and ONE guess only/);
+// no review before the guess
+setQ(INS[0], 20); const before = posts.length; d.getElementById("c3-review").onclick(); await tick();
+assert.equal(posts.length, before, "nothing sent"); assert.match(d.getElementById("c3-msg").textContent, /answer the riddle first/);
 d.getElementById("c3-evanswer").value = "elves"; d.getElementById("c3-evanswer").dispatchEvent(new w.Event("input"));
 verdict = "wrong";
 d.getElementById("c3-evcheck").onclick(); await tick(); await tick();
