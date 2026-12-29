@@ -26,15 +26,17 @@ export async function judgeGuess(question, intent, guess, { timeoutMs = 8000 } =
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST", signal: ac.signal,
       headers: { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODEL, max_tokens: 10, system: judgePrompt(question, intent),
+      body: JSON.stringify({ model: MODEL, max_tokens: 64, system: judgePrompt(question, intent),
         messages: [{ role: "user", content: `<guess>${String(guess).replace(/<\/?guess>/gi, "")}</guess>` }] }),
     });
     if (!r.ok) { let why = ""; try { const e = await r.json(); why = String((e.error && (e.error.type + ": " + e.error.message)) || "").slice(0, 160); } catch {}
       throw new Error(`riddle judge: HTTP ${r.status}${why ? " (" + why + ")" : ""}`); }
     const j = await r.json();
     const word = String((j.content || []).map((c) => c.text || "").join("")).trim().toUpperCase();
-    if (word.startsWith("CORRECT")) return true;
-    if (word.startsWith("WRONG")) return false;
+    // the verdict word anywhere in the reply; a reply cut short at "CORREC" can only mean correct (Blu30rgy, Dec 29)
+    const c = /\bCORREC/.test(word), w = /\bWRONG\b/.test(word);
+    if (c && !w) return true;
+    if (w && !c) return false;
     throw new Error(`riddle judge: unclear reply ${JSON.stringify(word.slice(0, 40))}`);
   } finally { clearTimeout(t); }
 }

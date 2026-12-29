@@ -709,3 +709,13 @@ test("riddle judge: a model judges each guess when a key is set; a failed check 
   assert.equal((await call("POST", {}, { phase: "event", id: "jd-n5", check: "born in santa clara" }, E)).j.answer, "wrong");
   assert.equal(globalThis.__judgeCalls.length, n2);
 });
+
+test("riddle judge reply parsing: cut-off, padded and mixed replies", async () => {
+  process.env.ANTHROPIC_API_KEY = "k"; const J = await import("../api/_lib/judge.js"); const real = globalThis.fetch;
+  const say = (t) => { globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: t }] }) }); };
+  try {
+    for (const t of ["CORRECT", "correc", "Correct.", " CORRECT\n", "The guess is CORRECT"]) { say(t); assert.equal(await J.judgeGuess("q", "i", "g"), true, t); }
+    for (const t of ["WRONG", "wrong.", "The guess is WRONG"]) { say(t); assert.equal(await J.judgeGuess("q", "i", "g"), false, t); }
+    for (const t of ["", "maybe", "CORRECT or WRONG"]) { say(t); await assert.rejects(J.judgeGuess("q", "i", "g"), /unclear reply/, t); }
+  } finally { globalThis.fetch = real; delete process.env.ANTHROPIC_API_KEY; }
+});
