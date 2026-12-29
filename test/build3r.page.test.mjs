@@ -198,7 +198,7 @@ info.window.snapshotReady = true;
 await T.openEvent(cfg.id);
 let h = mb();
 assert.match(h, /para one/); assert.match(h, /choose cards to cite/); assert.match(h, /you hold 4/);
-assert.match(h, /group A: 3 → 2 claims · at most 6 in/); assert.match(h, /any mix of these counts together/);
+assert.match(h, /group A: 3 → 2 claims · at most 6 in/); assert.match(h, /Mix and Match any inserts in this group\./);
 assert.match(h, /1 → 5 entries/);
 assert.doesNotMatch(h, /SBW009/, 'only pieces the wallet holds');
 // v60: every held qualifying piece is listed in the window from the start, at 0; no trip to the grid
