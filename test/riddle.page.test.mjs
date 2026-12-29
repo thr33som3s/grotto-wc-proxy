@@ -1,9 +1,9 @@
-// Page test (jsdom) for the riddle (v68): answer box, server check (right/wrong only), riddle ratio in totals, answer sent with the entry.
+// Page test (jsdom) for the riddle (v69, one guess): answer box, server check (right/wrong only), riddle ratio in totals, answer sent with the entry.
 // Run from a folder with jsdom installed: npm i jsdom@24, then node <this file>.
 import { JSDOM } from "jsdom";
 import fs from "fs";
 import assert from "assert/strict";
-const html = fs.readFileSync(new URL("../site/conn3ct_header_v68.html", import.meta.url), "utf8");
+const html = fs.readFileSync(new URL("../site/conn3ct_header_v69.html", import.meta.url), "utf8");
 const js = html.split("<script>")[1].split("</script>")[0];
 const dom = new JSDOM(`<div class="c-view-bar"><button id="view-all"></button><button id="view-mine"></button></div><div id="wallet-pill"><span id="wallet-addr"></span><button id="disconnect-btn"></button></div><input id="search-input"><div id="c-grid"></div><div id="c-lb"><img id="lb-img"><div id="lb-data"></div></div><div id="results-count"></div>`, { runScripts: "outside-only", url: "https://thr33som3s.com/conn3ct" });
 const w = dom.window, d = w.document; w.HTMLElement.prototype.scrollIntoView = () => {};
@@ -34,36 +34,42 @@ assert.ok(txt().includes(Q)); assert.ok(d.getElementById("c3-evanswer"));
 assert.match(txt(), /any 10 inserts: 10 → 1 claim · answer the riddle correctly: 5 → 1/);
 const setQ = (k, n) => { const x = d.querySelector(`[data-evqty="burn|${k}"]`); x.value = String(n); x.dispatchEvent(new w.Event("input")); };
 setQ(INS[0], 15); assert.match(tot(), /in multiples of 10/);
-// wrong
+// one guess, wrong: locked, normal ratio
+assert.match(txt(), /ONE guess only/);
 d.getElementById("c3-evanswer").value = "elves"; d.getElementById("c3-evanswer").dispatchEvent(new w.Event("input"));
+verdict = "wrong";
 d.getElementById("c3-evcheck").onclick(); await tick(); await tick();
 assert.deepEqual(posts.at(-1), { phase: "event", id: "5th-day-of-x-mas", check: "elves" });
-assert.match(txt(), /❌ not correct\. try again/); assert.doesNotMatch(txt(), /santa/i);
-assert.equal(d.getElementById("c3-evanswer").value, "elves", "the answer stays in the box");
+assert.match(txt(), /your guess\s*elves/); assert.match(txt(), /❌ not correct\. your guess is locked/);
+assert.ok(!d.getElementById("c3-evanswer") && !d.getElementById("c3-evcheck"), "no box, no button once guessed");
+assert.doesNotMatch(txt(), /santa|try again/i);
 setQ(INS[0], 20); assert.match(tot(), /claims: 2/);
-// correct
+// reopening: the server says a guess is in; still locked
+current = info({ riddle: { answered: true, guess: "elves", correct: false } }); T.clearEv(); await T.openEvent("5th-day-of-x-mas");
+assert.ok(!d.getElementById("c3-evanswer")); assert.match(txt(), /your guess is locked/);
+// a correct first guess: locked, riddle ratio
+current = info({ riddle: { answered: false } }); T.clearEv(); await T.openEvent("5th-day-of-x-mas");
 verdict = "correct";
-d.getElementById("c3-evanswer").value = "born in Santa Barbara"; d.getElementById("c3-evanswer").dispatchEvent(new w.Event("input"));
+d.getElementById("c3-evanswer").value = "born in Santa Clara"; d.getElementById("c3-evanswer").dispatchEvent(new w.Event("input"));
+setQ(INS[0], 20);
 d.getElementById("c3-evcheck").onclick(); await tick(); await tick();
-assert.match(txt(), /✅ correct! your burns use the riddle ratio/);
+assert.match(txt(), /✅ correct! your burns use the riddle ratio/); assert.ok(!d.getElementById("c3-evanswer"));
 assert.match(txt(), /any 10 inserts: 10 → 1 claim · you answered correctly: 5 → 1 for you/);
 assert.equal(d.querySelector(`[data-evqty="burn|${INS[0]}"]`).value, "20", "quantities kept across the re-render");
-setQ(INS[0], 15); assert.match(tot(), /claims: 3/); assert.doesNotMatch(tot(), /multiples/);
+setQ(INS[0], 15); assert.match(tot(), /claims: 3/);
 setQ(INS[1], 2); assert.match(tot(), /in multiples of 5/);
 setQ(INS[1], 5); assert.match(tot(), /claims: 4/);
-// review: the answer goes with the entry; the verdict line shows
 d.getElementById("c3-review").onclick(); await tick(); await tick();
-assert.equal(posts.at(-1).answer, "born in Santa Barbara"); assert.equal(posts.at(-1).answerOk, undefined, "the page never claims a verdict");
+assert.equal(posts.at(-1).answer, "born in Santa Clara"); assert.equal(posts.at(-1).answerOk, undefined);
 assert.match(txt(), /the riddle: ✅ answered correctly/);
 d.getElementById("c3-back").onclick();
-// editing the answer after a correct check drops back to the normal ratio until checked again
-d.getElementById("c3-evanswer").value = "x"; d.getElementById("c3-evanswer").dispatchEvent(new w.Event("input"));
-assert.match(txt(), /check your new answer before you review your entry/);
-assert.match(tot(), /claims: 2/, "20 inserts at 10 → 1 again (was 4 at 5 → 1)");
+// reopening after a correct guess
+current = info({ riddle: { answered: true, guess: "born in Santa Clara", correct: true } }); T.clearEv(); await T.openEvent("5th-day-of-x-mas");
+assert.match(txt(), /✅ correct!/); setQ(INS[0], 15); assert.match(tot(), /claims: 3/);
 // no question: no box, unchanged
 current = info({ question: null, rules: { ...info().rules, burn: [{ ...info().rules.burn[0], answer: null }] } }); T.clearEv(); await T.openEvent("5th-day-of-x-mas");
 assert.ok(!d.getElementById("c3-evanswer")); assert.doesNotMatch(txt(), /riddle/);
 setQ(INS[0], 20); assert.match(tot(), /claims: 2/);
 d.getElementById("c3-review").onclick(); await tick(); await tick(); assert.equal(posts.at(-1).answer, undefined);
-console.log("riddle (v68): all passed");
+console.log("riddle (v69, one guess): all passed");
 process.exit(0);
