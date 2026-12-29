@@ -338,7 +338,10 @@ async function events(req, res, phase, wallet, KEY) {
     const ok = cfg.question.intent && judgeReady() ? await judgeGuess(cfg.question.text, cfg.question.intent, answer) : answerCorrect(cfg, answer);
     const g = { answer, ok };
     const r = await store("put_commitment", { phase: riddlePhase, wallet: w, username, payload: g, signature: "", message: "riddle guess", index: null });
-    return r && r.ok === false ? (await riddleOf(w)) || g : g;
+    // never hand back a verdict that isn't stored (an unstored guess isn't locked): an earlier guess wins a race; anything else throws
+    if (r && r.ok === true) return g;
+    const had2 = await riddleOf(w); if (had2) return had2;
+    throw new Error(`riddle guess not stored: ${JSON.stringify(r).slice(0, 120)}`);
   };
   const lists = await Promise.all(eventCollections(cfg).map((c) => collectionTokens(KEY, c).catch(() => [])));
   const all = new Map(lists.flat().map((t) => [t.key, t]));
