@@ -11,7 +11,7 @@ import { tally } from "./_lib/tally.js";
 import { payTotal } from "./_lib/events.js";
 import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
-import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
+import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, answerCorrect, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
   univ3rs3Tokens, collectionTokens, checkDemographics, demographicsMessage, demographicsItems, sentTo, confirmSpan, PHASES, candidateRaces, shortName,
@@ -301,8 +301,8 @@ async function events(req, res, phase, wallet, KEY) {
     // The page only shows a 3v3nt once it has opened (the reveal is part of the project; thr33s, Dec 26): an unopened
     // one isn't listed, so conn3ct draws no button for it. Its details stay readable by id for the hyper curious.
     // Closed ones stay listed, for the past-3v3nts menu.
-    return res.status(200).json({ events: list.filter((c) => c.status === "published").map((c) => ({ id: c.id, name: c.name, window: eventWindow(c, Date.now(), TEST_MODE) }))
-      .filter((c) => c.window.open || c.window.closed) });
+    return res.status(200).json({ events: list.filter((c) => c.status === "published").map((c) => ({ id: c.id, name: c.name, teaser: !!c.teaser && (!c.teaserFrom || Date.now() >= Date.parse(c.teaserFrom)), window: eventWindow(c, Date.now(), TEST_MODE) }))
+      .filter((c) => c.window.open || c.window.closed || c.teaser).map(({ teaser, ...c }) => c) });
   }
   // Committed burns/vaults of pending editions, across every published 3v3nt, still to be sent: "you have committed
   // burns which will be finalized now" once those editions are minted to the collector.
@@ -354,11 +354,13 @@ async function events(req, res, phase, wallet, KEY) {
   // Pay: editions committed so far by everyone (for the first-come, first-served total).
   const payTaken = async () => ((await store("list_commitments", { phase: stored })).commitments || []).reduce((a, c) => a + (Number(c.payload?.pay) || 0), 0);
   if (req.method === "GET") {
-    const out = { id: cfg.id, name: cfg.name, intro: cfg.intro, window: win, roles: cfg.roles,
+    const teasing = cfg.teaser && !win.open && !win.closed;   // until it opens: the teaser only, no intro or question
+    const out = { id: cfg.id, name: cfg.name, intro: teasing ? [cfg.teaser] : cfg.intro, window: win, roles: cfg.roles,
       tokens: Object.fromEntries(["hold", "burn", "vault", "cite"].map((r) => [r, roleKeys(cfg, r).map(card)])),
       // Every token's rule (its own, its group's, or its role's default), so the page can show and step by it.
       rules: Object.fromEntries(["hold", "burn", "vault", "cite"].map((r) => [r, ruleBuckets(cfg, r).map((b) => ({ scope: b.scope, keys: b.keys, label: b.label || null,
-        n: b.n, m: b.m, unit: b.unit, maxIn: b.maxIn, maxOut: b.maxOut, text: ruleText(b), ri: b.ri ?? null, holder: b.holder ? { ...b.holder, names: b.holder.keys.map((k) => card(k).name) } : null }))])) };
+        n: b.n, m: b.m, unit: b.unit, maxIn: b.maxIn, maxOut: b.maxOut, text: ruleText(b), ri: b.ri ?? null, holder: b.holder ? { ...b.holder, names: b.holder.keys.map((k) => card(k).name) } : null, answer: b.answer || null }))])),
+      question: cfg.question && !teasing ? { text: cfg.question.text } : null };   // the question only: accepted answers stay here
     if (cfg.pay && cfg.pay.enabled) {
       out.pay = { ...cfg.pay };
       if (cfg.pay.maxTotal !== null && cfg.pay.maxTotal !== undefined) out.pay.left = Math.max(0, cfg.pay.maxTotal - await payTaken());
@@ -421,8 +423,15 @@ async function events(req, res, phase, wallet, KEY) {
   const existing = (await store("get_commitment", { phase: stored, wallet })).commitment;
   if (existing) return res.status(409).json({ error: "you already submitted your entry; it is final", entry: existing });
   const b = body(req);
+  // The riddle (night 5): check an answer without entering. Right or wrong only; never the accepted answer (thr33s).
+  if (typeof b.check === "string") {
+    if (!cfg.question) return res.status(400).json({ error: "this 3v3nt has no question" });
+    return res.status(200).json({ answer: answerCorrect(cfg, b.check) ? "correct" : "wrong" });
+  }
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
+  delete payload.answerOk;     // or whether an answer is right
+  if (cfg.question && answerCorrect(cfg, payload.answer)) payload.answerOk = true;
   if (payload.hold.length && !snapReady) return res.status(409).json({ error: "the snapshot hasn't been taken yet; holder claims open once it is" });
   if (hasHolderRules(cfg)) {
     const hh = await holderOf(wallet);
@@ -455,7 +464,7 @@ async function events(req, res, phase, wallet, KEY) {
   if (!b.signature) {
     const issuedAt = new Date().toISOString();
     const o = entryClaims(cfg, payload);
-    return res.status(200).json({ issuedAt, message: entryMessage(cfg, wallet, payload, names, issuedAt, plan), claims: o.claims, entries: o.entries,
+    return res.status(200).json({ issuedAt, message: entryMessage(cfg, wallet, payload, names, issuedAt, plan), claims: o.claims, entries: o.entries, ...(cfg.question ? { answer: payload.answerOk ? "correct" : payload.answer ? "wrong" : "none" } : {}),
       ...(payload.pay ? { pay: { editions: payload.pay, amount: payTotal(cfg.pay.cost, payload.pay), currency: cfg.pay.currency } } : {}) });
   }
   const age = Date.now() - Date.parse(b.issuedAt);

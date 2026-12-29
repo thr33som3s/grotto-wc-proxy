@@ -128,6 +128,8 @@ export function cleanEvent(c, now = Date.now()) {
       if (hk.length) rule.holder = { keys: hk, n: whole(h.n, 1, 1), m: whole(h.m, 1, 0), per: whole(h.per, null, 1), ...(tiers.length ? { tiers } : {}) };
       else problems.push(`${rule.label || keys[0]}: choose the token(s) collectors hold for the holder ratio`);
     }
+    // Answer ratio (thr33s, X-Mas night 5): collectors who answer the 3v3nt's question correctly burn at n → m instead.
+    if (role === "burn" && src.answer && typeof src.answer === "object") rule.answer = { n: whole(src.answer.n, 1, 1), m: whole(src.answer.m, 1, 0) };
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);
   }
@@ -158,6 +160,17 @@ export function cleanEvent(c, now = Date.now()) {
     keys.forEach((k) => resetSeen.add(k)); resetFrom.add(from);
     out.resets.push(r);
   }
+  // The question (night 5's riddle): accept = words any of which, anywhere in an answer, make it correct (any case).
+  // The accepted words never leave the server.
+  const q = c?.question;
+  if (q && typeof q === "object" && String(q.text || "").trim()) {
+    out.question = { text: String(q.text).trim().slice(0, 1000), accept: [...new Set((Array.isArray(q.accept) ? q.accept : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean))] };
+    if (!out.question.accept.length) problems.push("the question needs at least one accepted answer");
+  }
+  if (out.rules.some((r) => r.answer) && !out.question) problems.push("an answer ratio needs a question");
+  // Teaser (thr33s, Dec 28): a published 3v3nt with one gets its button before it opens, showing only this text until then.
+  if (typeof c?.teaser === "string" && c.teaser.trim()) out.teaser = c.teaser.trim().slice(0, 1000);
+  if (out.teaser && c?.teaserFrom && !isNaN(Date.parse(c.teaserFrom))) out.teaserFrom = new Date(c.teaserFrom).toISOString();   // the button appears from then
   if (out.status === "published") {
     if (!out.name) problems.push("give the 3v3nt a name before publishing");
     if (out.pay.enabled && (!out.pay.cost || !out.pay.currency)) problems.push("the pay option needs a cost per edition and a currency");
@@ -186,6 +199,9 @@ export const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t
 
 export const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 export const hasHolderRules = (cfg) => (cfg.rules || []).some((r) => r.holder);
+export const answerCorrect = (cfg, text) => { const a = String(text || "").toLowerCase(); return !!(cfg.question && a && cfg.question.accept.some((w) => a.includes(w))); };
+// The rule as it applies to this entry: a correct answer swaps in the answer ratio (as a holder ratio with no cap).
+const withAnswer = (b, p) => (b.answer && p.answerOk ? { ...b, holder: { keys: [], n: b.answer.n, m: b.answer.m, per: null }, tiers: undefined } : null);
 // How many editions of each rule's holder tokens this wallet held in `rows` (the snapshot): { [ri]: editions }.
 export function holderCounts(cfg, rows, wallet) {
   const w = String(wallet || "").toLowerCase(), out = {};
@@ -218,6 +234,8 @@ export function cleanPayload(b) {
   // holderHeld: what the server counted at the snapshot ({ [ri]: editions }); the server always sets it on entry.
   const hh = b?.holderHeld && typeof b.holderHeld === "object" ? Object.entries(b.holderHeld).filter(([i, n]) => /^\d+$/.test(i) && Number.isInteger(n) && n > 0) : [];
   if (hh.length) out.holderHeld = Object.fromEntries(hh);
+  if (typeof b?.answer === "string" && b.answer.trim()) out.answer = b.answer.trim().slice(0, 300);
+  if (b?.answerOk === true) out.answerOk = true;   // the server's verdict; it always sets this itself on entry
   return out;
 }
 
@@ -296,12 +314,13 @@ export function outcome(cfg, p) {
     for (const b of ruleBuckets(cfg, role)) {
       const u = b.keys.reduce((a, k) => a + (units.get(k) || 0), 0);
       if (!b.keys.some((k) => units.has(k))) continue;
-      const H = role === "burn" ? ((p.holderHeld || {})[b.ri] || 0) : 0;
-      const r = applyRule(b, u, false, H);
+      const wa = role === "burn" ? withAnswer(b, p) : null;
+      const H = wa ? 1 : role === "burn" ? ((p.holderHeld || {})[b.ri] || 0) : 0;
+      const r = applyRule(wa || b, u, false, H);
       const name = b.scope === "group" ? b.label : b.keys[0];
       r.problems.forEach((x) => res.problems.push(`${name}: ${role === "cite" ? "cite" : role === "hold" ? "hold" : role === "burn" ? "burn" : "send to 3vault"} ${x}`));
       res[b.unit] += r.out;
-      res.lines.push({ role, keys: b.keys.filter((k) => units.has(k)), label: b.scope === "group" ? b.label : null, rule: ruleText(b) + (H && b.holder ? ` · ${holderText(b, H)}` : ""), in: r.in, out: r.out, unit: b.unit });
+      res.lines.push({ role, keys: b.keys.filter((k) => units.has(k)), label: b.scope === "group" ? b.label : null, rule: ruleText(b) + (wa ? ` · answered correctly: ${b.answer.n} → ${b.answer.m}` : H && b.holder ? ` · ${holderText(b, H)}` : ""), in: r.in, out: r.out, unit: b.unit });
     }
   }
   return res;
@@ -329,7 +348,9 @@ export function claimsWith(cfg, p, keys) {
   const units = unitsFor("burn", p);
   for (const b of ruleBuckets(cfg, "burn")) {
     if (b.unit !== "claims") continue;
-    const H = (p.holderHeld || {})[b.ri] || 0, hf = b.holder && H > 0 ? holderFor(b.holder, H) : null, rate = hf ? Math.max(b.m / b.n, hf.m / hf.n) : b.m / b.n;   // the better ratio: counts high, never lets a cap slip
+    const H = (p.holderHeld || {})[b.ri] || 0, hf = b.holder && H > 0 ? holderFor(b.holder, H) : null;
+    let rate = hf ? Math.max(b.m / b.n, hf.m / hf.n) : b.m / b.n;
+    if (b.answer && p.answerOk) rate = Math.max(rate, b.answer.m / b.answer.n);   // the better ratio: counts high, never lets a cap slip
     for (const k of b.keys) if (keys.has(k)) c += (units.get(k) || 0) * rate;
   }
   return c;
@@ -444,7 +465,8 @@ function outcomeLenient(cfg, p) {
     for (const b of ruleBuckets(cfg, role)) {
       const u = b.keys.reduce((a, k) => a + (units.get(k) || 0), 0);
       if (!u) continue;
-      const r = applyRule(b, u, true, role === "burn" ? ((p.holderHeld || {})[b.ri] || 0) : 0);   // whole multiples, caps trimmed
+      const wa = role === "burn" ? withAnswer(b, p) : null;
+      const r = applyRule(wa || b, u, true, wa ? 1 : role === "burn" ? ((p.holderHeld || {})[b.ri] || 0) : 0);   // whole multiples, caps trimmed
       res[b.unit] += r.out;
     }
   }
@@ -465,6 +487,7 @@ export function entryMessage(cfg, wallet, p, names, issuedAt, plan = null) {
     : `  ${verb[l.role]}: ${l.label ? `${l.label} (${l.keys.map(nm).join(", ")})` : nm(l.keys[0])}`
     + `${l.role === "cite" ? "" : " x" + l.in}${pendingNote(p, l)} [${l.rule}] → ${l.out} ${l.unit}`);
   if (plan && plan.reset && !plan.problems.length) lines.unshift(`  reset: ${resetText(plan)}`);
+  if (cfg.question) lines.unshift(`  your answer: ${p.answer ? JSON.stringify(p.answer) : "(none)"}: ${p.answerOk ? "correct" : p.answer ? "not correct" : "no answer"}`);
   return `thr33som3s 3v3nt: ${cfg.name}\nentry: final, one per collector\n\nwallet: ${wallet}\nsigned: ${issuedAt}\n\n${lines.join("\n")}\n\n`
     + `if everything sent arrives by the close: ${o.claims} claim${o.claims !== 1 ? "s" : ""}, ${o.entries} entr${o.entries !== 1 ? "ies" : "y"} on the wheel\n\nSigning is free and moves nothing now.`;
 }

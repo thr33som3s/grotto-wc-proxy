@@ -579,3 +579,76 @@ test("holder tiers: 1 held → 3:1, 2+ held → 1:1 (night 4); GET sends each co
   assert.match(E2.outcome(c, pl(12, { 0: 2 })).lines[0].rule, /you held 2 at the snapshot: 1 → 1$/);
   assert.equal(E2.claimsWith(c, pl(5, { 0: 2 }), new Set([ins[0]])), 5);
 });
+
+test("riddle (night 5): answers with 'santa' anywhere (any case) burn at 5 → 1; wrong or none at 10 → 1; accepted words never sent; a client's verdict ignored", async () => {
+  const E2 = await import("../api/_lib/events.js");
+  const ins = ["univ3rs3:41", "univ3rs3:42"];
+  const raw = { id: "rd5-n5", name: "rd n5", status: "published", window: { opens: "2026-11-13T17:00:00Z", closes: "2026-11-14T07:59:59Z" },
+    tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 10, m: 1, label: "any 10 inserts", answer: { n: 5, m: 1 } }],
+    question: { text: "WHY DID THR33S PICK Randy Jones?", accept: [" Santa "] } };
+  const c = E2.cleanEvent(raw).config;
+  assert.deepEqual(c.question, { text: "WHY DID THR33S PICK Randy Jones?", accept: ["santa"] }); assert.deepEqual(c.rules[0].answer, { n: 5, m: 1 });
+  assert.match(E2.cleanEvent({ ...raw, question: undefined }).problems[0], /an answer ratio needs a question/);
+  for (const a of ["Santa", "born in SANTA Barbara", "santa ana", "because of the santa in his place of birth"]) assert.equal(E2.answerCorrect(c, a), true, a);
+  for (const a of ["", "christmas", "san ta", "elves"]) assert.equal(E2.answerCorrect(c, a), false, a);
+  const pl = (q, extra = {}) => ({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: ins[0], qty: q }], ...extra });
+  assert.equal(E2.outcome(c, pl(20)).claims, 2);
+  assert.equal(E2.outcome(c, pl(20, { answerOk: true })).claims, 4);
+  assert.match(E2.outcome(c, pl(15, { answerOk: true })).lines[0].rule, /10 → 1 claim · answered correctly: 5 → 1/);
+  assert.match(E2.outcome(c, pl(15)).problems[0], /in multiples of 10/);
+  assert.equal(E2.confirmedClaims(c, pl(20, { answerOk: true }), { "univ3rs3:41>333burn": { sent: 17 } }).claims, 3);
+  // through the handler
+  mock.timers.setTime(Date.parse("2026-11-13T16:00:00Z"));
+  assert.equal((await call("POST", {}, { phase: "build3r", config: raw }, ARTIST)).code, 200);
+  mock.timers.setTime(Date.parse("2026-11-13T18:00:00Z"));
+  const R = ethers.Wallet.createRandom(), Ar = R.address.toLowerCase(), Wr = ethers.Wallet.createRandom(), Aw = Wr.address.toLowerCase();
+  sheets.holdings = [...sheets.holdings, ...ins.flatMap((k) => [[k.split(":")[0], k.split(":")[1], Ar, "100"], [k.split(":")[0], k.split(":")[1], Aw, "100"]])];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const g = (await call("GET", { phase: "event", id: "rd5-n5" }, null, Ar)).j;
+  assert.deepEqual(g.question, { text: "WHY DID THR33S PICK Randy Jones?" }, "never the accepted answer");
+  assert.doesNotMatch(JSON.stringify(g), /santa/i);
+  assert.deepEqual(g.rules.burn[0].answer, { n: 5, m: 1 });
+  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "it's the Santa in his birthplace" }, Ar)).j, { answer: "correct" });
+  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "elves" }, Ar)).j, { answer: "wrong" });
+  const enter = async (w, a, body) => { const prep = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body }, a); if (prep.code !== 200) return prep;
+    const r = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); r.prep = prep.j; return r; };
+  const ok = await enter(R, Ar, { burn: [{ key: ins[0], qty: 15 }], answer: "santa barbara" });
+  assert.equal(ok.code, 201, JSON.stringify(ok.j)); assert.equal(ok.prep.claims, 3); assert.equal(ok.prep.answer, "correct");
+  assert.match(ok.prep.message, /your answer: "santa barbara": correct/);
+  assert.equal((await call("GET", { phase: "event", id: "rd5-n5" }, null, Ar)).j.entry.payload.answerOk, true);
+  // wrong answer claiming answerOk: ignored, 10 → 1
+  const bad = await call("POST", {}, { phase: "event", id: "rd5-n5", burn: [{ key: ins[0], qty: 15 }], answer: "elves", answerOk: true }, Aw);
+  assert.equal(bad.code, 422); assert.match(bad.j.error, /in multiples of 10/);
+  const wr = await enter(Wr, Aw, { burn: [{ key: ins[0], qty: 20 }], answer: "elves", answerOk: true });
+  assert.equal(wr.code, 201); assert.equal(wr.prep.claims, 2); assert.equal(wr.prep.answer, "wrong");
+  assert.match(wr.prep.message, /your answer: "elves": not correct/); assert.doesNotMatch(wr.prep.message, /santa/i);
+  assert.equal((await call("GET", { phase: "event", id: "rd5-n5" }, null, Aw)).j.entry.payload.answerOk, undefined);
+});
+
+test("teaser: a published 3v3nt with a teaser is listed before it opens and shows only the teaser until then", async () => {
+  const ins = ["univ3rs3:41"];
+  const raw = { id: "tz-n5", name: "tz n5", status: "published", intro: ["secret riddle intro"], teaser: "goes live at about 1:00am",
+    window: { opens: "2026-11-20T06:00:00Z", closes: "2026-11-21T04:59:00Z" }, tokens: ins.map((key) => ({ key, role: "burn" })),
+    rules: [{ role: "burn", scope: "group", keys: ins, n: 10, m: 1, answer: { n: 5, m: 1 } }], question: { text: "WHY?", accept: ["santa"] } };
+  mock.timers.setTime(Date.parse("2026-11-20T04:00:00Z"));
+  assert.equal((await call("POST", {}, { phase: "build3r", config: raw }, ARTIST)).code, 200);
+  assert.ok((await call("GET", { phase: "events" })).j.events.some((e) => e.id === "tz-n5"));
+  assert.equal((await call("GET", { phase: "events" })).j.events.find((e) => e.id === "tz-n5").teaser, undefined);
+  const A = ethers.Wallet.createRandom().address.toLowerCase();
+  let g = (await call("GET", { phase: "event", id: "tz-n5" }, null, A)).j;
+  assert.deepEqual(g.intro, ["goes live at about 1:00am"]); assert.equal(g.question, null); assert.doesNotMatch(JSON.stringify(g), /secret riddle|santa/i);
+  mock.timers.setTime(Date.parse("2026-11-20T06:01:00Z"));
+  g = (await call("GET", { phase: "event", id: "tz-n5" }, null, A)).j;
+  assert.deepEqual(g.intro, ["secret riddle intro"]); assert.deepEqual(g.question, { text: "WHY?" });
+  // teaserFrom: the button only appears from then
+  mock.timers.setTime(Date.parse("2026-11-20T04:00:00Z"));
+  { const r7 = await call("POST", {}, { phase: "build3r", config: { ...raw, id: "tz-n7", teaserFrom: "2026-11-20T05:00:00Z" } }, ARTIST); assert.equal(r7.code, 200, JSON.stringify(r7.j)); }
+  assert.ok(!(await call("GET", { phase: "events" })).j.events.some((e) => e.id === "tz-n7"));
+  mock.timers.setTime(Date.parse("2026-11-20T05:00:00Z"));
+  assert.ok((await call("GET", { phase: "events" })).j.events.some((e) => e.id === "tz-n7"));
+  mock.timers.setTime(Date.parse("2026-11-20T04:00:00Z"));
+  // no teaser: still hidden before it opens
+  mock.timers.setTime(Date.parse("2026-11-20T04:00:00Z"));
+  assert.equal((await call("POST", {}, { phase: "build3r", config: { ...raw, id: "tz-n6", teaser: "" } }, ARTIST)).code, 200);
+  assert.ok(!(await call("GET", { phase: "events" })).j.events.some((e) => e.id === "tz-n6"));
+});
