@@ -23,15 +23,19 @@ function vals_(id, tab) {
 function when_(iso) { return iso ? Utilities.formatDate(new Date(iso), TZ, "MMM d, h:mm a z") : ""; }
 
 function refreshResults() {
-  var events = (vals_(STORE_ID, "events") || [[]]).slice(1).filter(function (r) { return r[0]; })
+  var eventRows = (vals_(STORE_ID, "events") || [[]]).slice(1).filter(function (r) { return r[0]; });
+  var events = eventRows
     .map(function (r) { try { return JSON.parse(r[2]); } catch (e) { return null; } })
     .filter(function (c) { return c && c.status === "published"; })
     .map(function (c) { return cleanEvent(c, 0).config; });   // the server's own cleaning (older saved shapes included)
   if (!events.length) return;
+  var commitments = (vals_(STORE_ID, "commitments") || [[]]).slice(1), transferRows = (vals_(LEDGER_ID, "transfers") || [[]]).slice(1);
+  var debts = debtsAll_(eventRows, commitments, transferRows);
   var data = {
+    consumed: debts.status.consumed,
     profiles: (vals_(STORE_ID, "profiles") || [[]]).slice(1),
-    commitments: (vals_(STORE_ID, "commitments") || [[]]).slice(1),
-    transfers: (vals_(LEDGER_ID, "transfers") || [[]]).slice(1),
+    commitments: commitments,
+    transfers: transferRows,
     state: (vals_(LEDGER_ID, "state") || [[]]).slice(1),
     snapshot: function (tab) { var v = vals_(LEDGER_ID, tab); return v ? v.slice(1) : null; },
     metadata: function (coll) { var c = COLLECTIONS.filter(function (x) { return x.key === coll; })[0]; return c ? vals_(c.sheet, null) : null; },
@@ -47,6 +51,48 @@ function refreshResults() {
     sh.getRange(1, 1, grid.length, width).setNumberFormat("@").setValues(grid);
     sh.setFrozenRows(1);
   });
+  debtsTab_(debts, data, ss);
+  pendingFlags_(debts.status.blocked);
+}
+
+// ── Debts (api/_lib/debts.js, bundled above) ──
+function debtsAll_(eventRows, commitments, transferRows) {
+  var row = eventRows.filter(function (r) { return String(r[0]) === DEBTS_ID; })[0];
+  var cfg = {}; try { cfg = row ? JSON.parse(row[2]) : {}; } catch (e) {}
+  var list = (cfg.debts || []).map(function (d) { return cleanDebt(d, d.createdAt).debt; }).filter(function (d) { return d.id; });
+  var seen = {}, acked = {};
+  commitments.forEach(function (r) {
+    var ph = String(r[0]), w = String(r[1]).toLowerCase();
+    list.forEach(function (d) { if (d.wallet !== w) return; if (ph === seenPhase(d.id) && !seen[d.id]) seen[d.id] = r[2]; if (ph === ackPhase(d.id) && !acked[d.id]) acked[d.id] = r[2]; });
+  });
+  var transfers = transferRows.map(function (r) { return { key: r[1] + ":" + r[3], from: String(r[4]).toLowerCase(), to: String(r[5]).toLowerCase(), amount: Number(r[6]) || 0, time: r[9], tx: r[10] }; });
+  return { list: list, acked: acked, status: debtStatus(list, seen, transfers, Date.now()) };
+}
+function debtsTab_(debts, d, ss) {
+  var sh = ss.getSheetByName("debts");
+  if (!debts.list.length && !sh) return;
+  sh = sh || ss.insertSheet("debts");
+  var prof = {}; d.profiles.forEach(function (r) { try { var u = JSON.parse(r[3]).username; if (u) prof[String(r[0]).toLowerCase()] = u; } catch (e) {} });
+  var names = {}, colls = {};
+  debts.list.forEach(function (x) { x.items.forEach(function (it) { colls[it.key.split(":")[0]] = 1; }); });
+  Object.keys(colls).forEach(function (coll) { var v = d.metadata(coll); if (!v) return; buildCollection(COLLECTIONS.filter(function (x) { return x.key === coll; })[0], v).forEach(function (t) { names[t.key] = t.name; }); });
+  var rows = [["debts: as of " + when_(new Date().toISOString()) + ". blocked collectors' pending mints are flagged 'blocked: debt' in the ledger's pending tab. Updates itself every 5 minutes."], [],
+    ["collector", "wallet", "state", "for 3v3nt", "why", "goes to", "owed (received / total)", "still owed", "created", "told", "due", "acknowledged", "window (hours)"]];
+  debts.status.debts.slice().sort(function (a, b) { return a.createdAt < b.createdAt ? 1 : -1; }).forEach(function (x) {
+    rows.push([prof[x.wallet] || x.wallet, x.wallet, x.state, x.eventName || x.event || "", x.reason, DEBT_WALLETS[x.dest] ? x.dest : (prof[x.dest] || x.destName || x.dest),
+      x.items.map(function (it) { return (names[it.key] || it.key) + ": " + it.paid + " / " + it.qty; }).join(" | "), x.remaining,
+      when_(x.createdAt), when_(x.seenAt), when_(x.dueAt), debts.acked[x.id] ? when_(debts.acked[x.id]) : "", x.windowHours]);
+  });
+  var width = 13, grid = rows.map(function (r) { return r.concat(Array(width - r.length).fill("")); });
+  sh.clearContents(); sh.getRange(1, 1, grid.length, width).setNumberFormat("@").setValues(grid); sh.setFrozenRows(3);
+}
+// Column I of the ledger's pending tab: "blocked: debt" for every row of a blocked collector (the server withholds those).
+function pendingFlags_(blocked) {
+  var sh = SpreadsheetApp.openById(LEDGER_ID).getSheetByName("pending"); if (!sh) return;
+  var n = sh.getLastRow(); if (n < 1) return;
+  var wallets = sh.getRange(1, 3, n, 1).getDisplayValues(), cur = sh.getRange(1, 9, n, 1).getDisplayValues();
+  var next = wallets.map(function (r, i) { return [i === 0 ? "blocked" : blocked.has(String(r[0]).trim().toLowerCase()) ? "blocked: debt" : ""]; });
+  if (next.some(function (r, i) { return r[0] !== cur[i][0]; })) sh.getRange(1, 9, n, 1).setValues(next);
 }
 function tabName_(cfg) { return (String(cfg.name || cfg.id).replace(/[\[\]:*?\/\\]/g, " ").trim() + " (" + cfg.id + ")").slice(0, 100); }
 
@@ -65,7 +111,7 @@ function eventTab_(cfg, d) {
   var lastRun = d.state.map(function (r) { return r[3]; }).filter(Boolean).sort().pop() || "";
   var opens = Date.parse(cfg.window.opens), closes = Date.parse(cfg.window.closes);
   var byDest = {}; Object.keys(WALLETS).forEach(function (n) { byDest[WALLETS[n]] = n; });
-  var transfers = d.transfers.map(function (r) { return { key: r[1] + ":" + r[3], from: lc(r[4]), to: lc(r[5]), amount: Number(r[6]) || 0, time: r[9], tx: r[10] }; })
+  var transfers = transfersLessDebts(d.transfers.map(function (r) { return { key: r[1] + ":" + r[3], from: lc(r[4]), to: lc(r[5]), amount: Number(r[6]) || 0, time: r[9], tx: r[10] }; }), d.consumed || [])
     .filter(function (t) { var at = Date.parse(t.time); return byDest[t.to] && at >= opens && at <= closes; });
   var phase = "event:" + cfg.id;
   var entries = d.commitments.filter(function (r) { return r[0] === phase; })

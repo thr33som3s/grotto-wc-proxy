@@ -11,33 +11,33 @@ export const DEBT_WALLETS = { "333burn": "0x3d373231a0a60bb6203fd1a91e3f058100c2
 export const DEFAULT_WINDOW_HOURS = 168;
 export const seenPhase = (id) => `debtseen:${id}`;
 export const ackPhase = (id) => `debtack:${id}`;
-const lc = (w) => String(w || "").trim().toLowerCase();
-const isAddr = (w) => /^0x[0-9a-f]{40}$/.test(lc(w));
-const whole = (v, d, min = 0) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= min ? n : d; };
+const dLc = (w) => String(w || "").trim().toLowerCase();
+const dIsAddr = (w) => /^0x[0-9a-f]{40}$/.test(dLc(w));
+const dWhole = (v, d, min = 0) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= min ? n : d; };
 
-export const destAddress = (dest) => DEBT_WALLETS[dest] || (isAddr(dest) ? lc(dest) : null);
+export const destAddress = (dest) => DEBT_WALLETS[dest] || (dIsAddr(dest) ? dLc(dest) : null);
 
 // One debt, cleaned. Returns { debt, problems }.
 export function cleanDebt(d, nowIso) {
   const problems = [];
   const items = [];
   for (const it of Array.isArray(d?.items) ? d.items : []) {
-    const key = String(it?.key || "").trim(), qty = whole(it?.qty, 0, 0);
+    const key = String(it?.key || "").trim(), qty = dWhole(it?.qty, 0, 0);
     if (!/^[a-z0-9]+:\d+$/.test(key) || qty < 1) continue;
     const had = items.find((x) => x.key === key); if (had) had.qty += qty; else items.push({ key, qty });
   }
-  const dest = DEBT_WALLETS[d?.dest] ? d.dest : isAddr(d?.dest) ? lc(d.dest) : null;
+  const dest = DEBT_WALLETS[d?.dest] ? d.dest : dIsAddr(d?.dest) ? dLc(d.dest) : null;
   const debt = {
     id: /^d-[a-z0-9-]{4,40}$/.test(String(d?.id || "")) ? String(d.id) : "",
-    wallet: lc(d?.wallet), items, dest, destName: String(d?.destName || "").slice(0, 60),
+    wallet: dLc(d?.wallet), items, dest, destName: String(d?.destName || "").slice(0, 60),
     event: d?.event ? String(d.event).slice(0, 60) : null, eventName: String(d?.eventName || "").slice(0, 120),
     reason: String(d?.reason || "").trim().slice(0, 600),
     createdAt: d?.createdAt && !isNaN(Date.parse(d.createdAt)) ? new Date(d.createdAt).toISOString() : nowIso,
-    windowHours: whole(d?.windowHours, DEFAULT_WINDOW_HOURS, 1),
+    windowHours: dWhole(d?.windowHours, DEFAULT_WINDOW_HOURS, 1),
     suspended: d?.suspended === true, status: d?.status === "cancelled" ? "cancelled" : "open",
     by: String(d?.by || "").slice(0, 60), username: String(d?.username || "").slice(0, 60),
   };
-  if (!isAddr(debt.wallet)) problems.push("pick the collector who owes");
+  if (!dIsAddr(debt.wallet)) problems.push("pick the collector who owes");
   if (!items.length) problems.push("add at least one token and quantity");
   if (!dest) problems.push("pick where it goes: 333burn, 3vault or a collector");
   if (dest && dest === debt.wallet) problems.push("a collector can't owe tokens to themselves");
@@ -54,7 +54,7 @@ export function debtStatus(debts, seen, transfers, nowMs) {
   const pools = new Map();   // "from>to>key" -> arrivals [{ at, tx, amount, left }]
   const want = new Set(open.flatMap((d) => d.items.map((it) => `${d.wallet}>${destAddress(d.dest)}>${it.key}`)));
   for (const t of transfers) {
-    const k = `${lc(t.from)}>${lc(t.to)}>${t.key}`; if (!want.has(k)) continue;
+    const k = `${dLc(t.from)}>${dLc(t.to)}>${t.key}`; if (!want.has(k)) continue;
     const at = Date.parse(t.time); if (!Number.isFinite(at)) continue;
     (pools.get(k) || pools.set(k, []).get(k)).push({ at, tx: t.tx, amount: Number(t.amount) || 0, left: Number(t.amount) || 0 });
   }
@@ -98,7 +98,7 @@ export function transfersLessDebts(transfers, consumed) {
   const left = new Map();
   for (const c of consumed) { const k = `${c.tx}|${c.key}|${c.from}|${c.to}`; left.set(k, (left.get(k) || 0) + c.amount); }
   return transfers.map((t) => {
-    const k = `${t.tx}|${t.key}|${lc(t.from)}|${lc(t.to)}`, l = left.get(k) || 0; if (!l) return t;
+    const k = `${t.tx}|${t.key}|${dLc(t.from)}|${dLc(t.to)}`, l = left.get(k) || 0; if (!l) return t;
     const use = Math.min(l, Number(t.amount) || 0); left.set(k, l - use);
     return { ...t, amount: (Number(t.amount) || 0) - use };
   }).filter((t) => t.amount > 0);
