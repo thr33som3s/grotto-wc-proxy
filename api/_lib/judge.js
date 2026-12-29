@@ -26,7 +26,7 @@ export async function judgeGuess(question, intent, guess, { timeoutMs = 8000 } =
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST", signal: ac.signal,
       headers: { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODEL, max_tokens: 10, temperature: 0, system: judgePrompt(question, intent),
+      body: JSON.stringify({ model: MODEL, max_tokens: 10, system: judgePrompt(question, intent),
         messages: [{ role: "user", content: `<guess>${String(guess).replace(/<\/?guess>/gi, "")}</guess>` }] }),
     });
     if (!r.ok) { let why = ""; try { const e = await r.json(); why = String((e.error && (e.error.type + ": " + e.error.message)) || "").slice(0, 160); } catch {}
