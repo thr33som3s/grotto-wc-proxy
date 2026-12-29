@@ -326,6 +326,16 @@ async function events(req, res, phase, wallet, KEY) {
   if (!cfg || (cfg.status !== "published" && !isArtist && !TEST_MODE)) return res.status(404).json({ error: "no such 3v3nt" });
   const win = eventWindow(cfg, Date.now(), TEST_MODE);
   const stored = storedPhase(`event:${cfg.id}`);
+  // The riddle: ONE guess per wallet (thr33s, Dec 29). The first guess is stored under its own phase, atomically (the store
+  // refuses a second row for the same phase and wallet); every check and every entry reads that guess, never a new one.
+  const riddlePhase = storedPhase(`riddle:${cfg.id}`);
+  const riddleOf = async (w) => { const c = (await store("get_commitment", { phase: riddlePhase, wallet: w })).commitment; return c ? { answer: String(c.payload.answer || ""), ok: c.payload.ok === true } : null; };
+  const guessOnce = async (w, username, text) => {
+    const had = await riddleOf(w); if (had) return had;
+    const g = { answer: String(text).trim().slice(0, 300), ok: answerCorrect(cfg, text) };
+    const r = await store("put_commitment", { phase: riddlePhase, wallet: w, username, payload: g, signature: "", message: "riddle guess", index: null });
+    return r && r.ok === false ? (await riddleOf(w)) || g : g;
+  };
   const lists = await Promise.all(eventCollections(cfg).map((c) => collectionTokens(KEY, c).catch(() => [])));
   const all = new Map(lists.flat().map((t) => [t.key, t]));
   const card = (k) => { const t = all.get(k); return { key: k, name: t ? t.name : k, image: t ? t.image || "" : "" }; };
@@ -368,6 +378,7 @@ async function events(req, res, phase, wallet, KEY) {
     if (wallet) {
       const needHold = roleKeys(cfg, "hold").length > 0;
       const [hrows, holdings, mine] = await Promise.all([needHold ? holdRows() : [], readHoldings(KEY), store("get_commitment", { phase: stored, wallet })]);
+      if (cfg.question && !teasing) { const g = await riddleOf(wallet); out.riddle = g ? { answered: true, guess: g.answer, correct: g.ok } : { answered: false }; }
       out.held = heldIn(cfg, hrows, wallet);
       out.heldCounts = Object.fromEntries(heldCounts(cfg, hrows, wallet));
       const movable = new Set([...roleKeys(cfg, "burn"), ...roleKeys(cfg, "vault")]);
@@ -426,12 +437,18 @@ async function events(req, res, phase, wallet, KEY) {
   // The riddle (night 5): check an answer without entering. Right or wrong only; never the accepted answer (thr33s).
   if (typeof b.check === "string") {
     if (!cfg.question) return res.status(400).json({ error: "this 3v3nt has no question" });
-    return res.status(200).json({ answer: answerCorrect(cfg, b.check) ? "correct" : "wrong" });
+    if (!b.check.trim()) return res.status(400).json({ error: "type an answer first" });
+    const g = await guessOnce(wallet, profile.username, b.check);
+    return res.status(200).json({ answer: g.ok ? "correct" : "wrong", guess: g.answer, locked: true });
   }
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
   delete payload.answerOk;     // or whether an answer is right
-  if (cfg.question && answerCorrect(cfg, payload.answer)) payload.answerOk = true;
+  if (cfg.question) {          // the one stored guess decides; an answer sent with the entry only counts as that guess if there's none yet
+    const g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null);
+    delete payload.answer;
+    if (g) { payload.answer = g.answer; if (g.ok) payload.answerOk = true; }
+  } else delete payload.answer;
   if (payload.hold.length && !snapReady) return res.status(409).json({ error: "the snapshot hasn't been taken yet; holder claims open once it is" });
   if (hasHolderRules(cfg)) {
     const hh = await holderOf(wallet);

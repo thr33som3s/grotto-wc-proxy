@@ -166,6 +166,10 @@ export function cleanEvent(c, now = Date.now()) {
   if (q && typeof q === "object" && String(q.text || "").trim()) {
     out.question = { text: String(q.text).trim().slice(0, 1000), accept: [...new Set((Array.isArray(q.accept) ? q.accept : []).map((w) => String(w).trim().toLowerCase()).filter(Boolean))] };
     if (!out.question.accept.length) problems.push("the question needs at least one accepted answer");
+    // also: groups of words; a correct answer must ALSO contain a word from every group (thr33s, Dec 29: "santa" has to come
+    // with a reference to the place of birth or the metadata).
+    const also = (Array.isArray(q.also) ? q.also : []).map((g) => [...new Set((Array.isArray(g) ? g : [g]).map((w) => String(w).trim().toLowerCase()).filter(Boolean))]).filter((g) => g.length);
+    if (also.length) out.question.also = also;
   }
   if (out.rules.some((r) => r.answer) && !out.question) problems.push("an answer ratio needs a question");
   // Teaser (thr33s, Dec 28): a published 3v3nt with one gets its button before it opens, showing only this text until then.
@@ -199,7 +203,8 @@ export const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t
 
 export const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 export const hasHolderRules = (cfg) => (cfg.rules || []).some((r) => r.holder);
-export const answerCorrect = (cfg, text) => { const a = String(text || "").toLowerCase(); return !!(cfg.question && a && cfg.question.accept.some((w) => a.includes(w))); };
+export const answerCorrect = (cfg, text) => { const a = String(text || "").toLowerCase(), q = cfg.question;
+  return !!(q && a && q.accept.some((w) => a.includes(w)) && (q.also || []).every((g) => g.some((w) => a.includes(w)))); };
 // The rule as it applies to this entry: a correct answer swaps in the answer ratio (as a holder ratio with no cap).
 const withAnswer = (b, p) => (b.answer && p.answerOk ? { ...b, holder: { keys: [], n: b.answer.n, m: b.answer.m, per: null }, tiers: undefined } : null);
 // How many editions of each rule's holder tokens this wallet held in `rows` (the snapshot): { [ri]: editions }.

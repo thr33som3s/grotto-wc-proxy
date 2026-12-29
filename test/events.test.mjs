@@ -591,6 +591,9 @@ test("riddle (night 5): answers with 'santa' anywhere (any case) burn at 5 → 1
   assert.match(E2.cleanEvent({ ...raw, question: undefined }).problems[0], /an answer ratio needs a question/);
   for (const a of ["Santa", "born in SANTA Barbara", "santa ana", "because of the santa in his place of birth"]) assert.equal(E2.answerCorrect(c, a), true, a);
   for (const a of ["", "christmas", "san ta", "elves"]) assert.equal(E2.answerCorrect(c, a), false, a);
+  const c2 = E2.cleanEvent({ ...raw, question: { ...raw.question, also: [["clara", "born", "birth", "metadata", "meta data", "trait"]] } }).config;
+  for (const a of ["born in Santa Clara", "SANTA CLARA, CA", "santa is in his birthplace", "the santa in his metadata", "his place of birth has santa in it", "santa trait"]) assert.equal(E2.answerCorrect(c2, a), true, a);
+  for (const a of ["he is santa", "Santa", "santa claus", "clara", "born in california", "metadata"]) assert.equal(E2.answerCorrect(c2, a), false, a);
   const pl = (q, extra = {}) => ({ hold: [], cite: [], vault: [], pay: 0, burn: [{ key: ins[0], qty: q }], ...extra });
   assert.equal(E2.outcome(c, pl(20)).claims, 2);
   assert.equal(E2.outcome(c, pl(20, { answerOk: true })).claims, 4);
@@ -608,18 +611,28 @@ test("riddle (night 5): answers with 'santa' anywhere (any case) burn at 5 → 1
   assert.deepEqual(g.question, { text: "WHY DID THR33S PICK Randy Jones?" }, "never the accepted answer");
   assert.doesNotMatch(JSON.stringify(g), /santa/i);
   assert.deepEqual(g.rules.burn[0].answer, { n: 5, m: 1 });
-  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "it's the Santa in his birthplace" }, Ar)).j, { answer: "correct" });
-  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "elves" }, Ar)).j, { answer: "wrong" });
+  assert.deepEqual((await call("GET", { phase: "event", id: "rd5-n5" }, null, Ar)).j.riddle, { answered: false });
+  // ONE guess: the first is stored; later checks return that same verdict, locked
+  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "it's the Santa in his birthplace" }, Ar)).j, { answer: "correct", guess: "it's the Santa in his birthplace", locked: true });
+  assert.deepEqual((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "elves" }, Ar)).j, { answer: "correct", guess: "it's the Santa in his birthplace", locked: true });
+  assert.deepEqual((await call("GET", { phase: "event", id: "rd5-n5" }, null, Ar)).j.riddle, { answered: true, guess: "it's the Santa in his birthplace", correct: true });
+  // a wrong first guess is locked too: a later right answer doesn't count
+  const X = ethers.Wallet.createRandom().address.toLowerCase();
+  assert.equal((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "elves" }, X)).j.answer, "wrong");
+  assert.equal((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "santa" }, X)).j.answer, "wrong");
+  assert.doesNotMatch(JSON.stringify((await call("GET", { phase: "event", id: "rd5-n5" }, null, X)).j), /santa/i);
   const enter = async (w, a, body) => { const prep = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body }, a); if (prep.code !== 200) return prep;
     const r = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); r.prep = prep.j; return r; };
-  const ok = await enter(R, Ar, { burn: [{ key: ins[0], qty: 15 }], answer: "santa barbara" });
+  const ok = await enter(R, Ar, { burn: [{ key: ins[0], qty: 15 }], answer: "something else" });   // the stored guess counts, not this
   assert.equal(ok.code, 201, JSON.stringify(ok.j)); assert.equal(ok.prep.claims, 3); assert.equal(ok.prep.answer, "correct");
-  assert.match(ok.prep.message, /your answer: "santa barbara": correct/);
+  assert.match(ok.prep.message, /your answer: "it's the Santa in his birthplace": correct/);
   assert.equal((await call("GET", { phase: "event", id: "rd5-n5" }, null, Ar)).j.entry.payload.answerOk, true);
   // wrong answer claiming answerOk: ignored, 10 → 1
   const bad = await call("POST", {}, { phase: "event", id: "rd5-n5", burn: [{ key: ins[0], qty: 15 }], answer: "elves", answerOk: true }, Aw);
   assert.equal(bad.code, 422); assert.match(bad.j.error, /in multiples of 10/);
-  const wr = await enter(Wr, Aw, { burn: [{ key: ins[0], qty: 20 }], answer: "elves", answerOk: true });
+  // that entry attempt's answer was its one guess: a right answer now is ignored
+  assert.equal((await call("POST", {}, { phase: "event", id: "rd5-n5", check: "santa" }, Aw)).j.answer, "wrong");
+  const wr = await enter(Wr, Aw, { burn: [{ key: ins[0], qty: 20 }], answer: "santa", answerOk: true });
   assert.equal(wr.code, 201); assert.equal(wr.prep.claims, 2); assert.equal(wr.prep.answer, "wrong");
   assert.match(wr.prep.message, /your answer: "elves": not correct/); assert.doesNotMatch(wr.prep.message, /santa/i);
   assert.equal((await call("GET", { phase: "event", id: "rd5-n5" }, null, Aw)).j.entry.payload.answerOk, undefined);
