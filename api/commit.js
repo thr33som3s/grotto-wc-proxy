@@ -455,8 +455,10 @@ async function events(req, res, phase, wallet, KEY) {
   if (cfg.question) {          // the one stored guess decides; an answer sent with the entry only counts as that guess if there's none yet
     let g; try { g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null); }
     catch (e) { console.error(e); return res.status(503).json({ error: "your riddle guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
+    // the guess is a requirement (thr33s, Dec 29): no entry without a locked guess
+    if (!g) return res.status(409).json({ error: "answer the riddle first: submit your one guess, then review your entry." });
     delete payload.answer;
-    if (g) { payload.answer = g.answer; if (g.ok) payload.answerOk = true; }
+    payload.answer = g.answer; if (g.ok) payload.answerOk = true;
   } else delete payload.answer;
   if (payload.hold.length && !snapReady) return res.status(409).json({ error: "the snapshot hasn't been taken yet; holder claims open once it is" });
   if (hasHolderRules(cfg)) {

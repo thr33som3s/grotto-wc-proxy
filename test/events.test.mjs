@@ -628,6 +628,11 @@ test("riddle (night 5): answers with 'santa' anywhere (any case) burn at 5 → 1
   assert.doesNotMatch(JSON.stringify((await call("GET", { phase: "event", id: "rd5-n5" }, null, X)).j), /santa/i);
   const enter = async (w, a, body) => { const prep = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body }, a); if (prep.code !== 200) return prep;
     const r = await call("POST", {}, { phase: "event", id: "rd5-n5", ...body, issuedAt: prep.j.issuedAt, signature: await w.signMessage(prep.j.message) }, a); r.prep = prep.j; return r; };
+  // no guess: no entry (the guess is a requirement)
+  const N = ethers.Wallet.createRandom().address.toLowerCase();
+  sheets.holdings = [...sheets.holdings, [ins[0].split(":")[0], ins[0].split(":")[1], N, "100"]]; (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const ng = await call("POST", {}, { phase: "event", id: "rd5-n5", burn: [{ key: ins[0], qty: 20 }] }, N);
+  assert.equal(ng.code, 409); assert.match(ng.j.error, /answer the riddle first/);
   const ok = await enter(R, Ar, { burn: [{ key: ins[0], qty: 15 }], answer: "something else" });   // the stored guess counts, not this
   assert.equal(ok.code, 201, JSON.stringify(ok.j)); assert.equal(ok.prep.claims, 3); assert.equal(ok.prep.answer, "correct");
   assert.match(ok.prep.message, /your answer: "it's the Santa in his birthplace": correct/);
