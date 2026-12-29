@@ -443,7 +443,7 @@ async function events(req, res, phase, wallet, KEY) {
     if (!cfg.question) return res.status(400).json({ error: "this 3v3nt has no question" });
     if (!b.check.trim()) return res.status(400).json({ error: "type an answer first" });
     let g; try { g = await guessOnce(wallet, profile.username, b.check); }
-    catch (e) { console.error(e); return res.status(503).json({ error: "your guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
+    catch (e) { console.error(e); return res.status(503).json({ error: `your guess couldn't be checked just now, so it wasn't counted. try again in a moment. [${String(e.message || e).replace(/sk-[\w-]+/g, "[key]").slice(0, 200)}]` }); }
     return res.status(200).json({ answer: g.ok ? "correct" : "wrong", guess: g.answer, locked: true });
   }
   const payload = cleanPayload(b);

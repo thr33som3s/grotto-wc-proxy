@@ -29,7 +29,8 @@ export async function judgeGuess(question, intent, guess, { timeoutMs = 8000 } =
       body: JSON.stringify({ model: MODEL, max_tokens: 10, temperature: 0, system: judgePrompt(question, intent),
         messages: [{ role: "user", content: `<guess>${String(guess).replace(/<\/?guess>/gi, "")}</guess>` }] }),
     });
-    if (!r.ok) throw new Error(`riddle judge: HTTP ${r.status}`);
+    if (!r.ok) { let why = ""; try { const e = await r.json(); why = String((e.error && (e.error.type + ": " + e.error.message)) || "").slice(0, 160); } catch {}
+      throw new Error(`riddle judge: HTTP ${r.status}${why ? " (" + why + ")" : ""}`); }
     const j = await r.json();
     const word = String((j.content || []).map((c) => c.text || "").join("")).trim().toUpperCase();
     if (word.startsWith("CORRECT")) return true;
