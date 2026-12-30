@@ -1019,6 +1019,10 @@ function pendingFlags_(blocked) {
   if (!sh) return;
   var n = sh.getLastRow();
   if (n < 1) return;
+  if (sh.getMaxColumns() < 9) {
+    if (!blocked.size) return;
+    sh.insertColumnsAfter(sh.getMaxColumns(), 9 - sh.getMaxColumns());
+  }
   var wallets = sh.getRange(1, 3, n, 1).getDisplayValues(), cur = sh.getRange(1, 9, n, 1).getDisplayValues();
   var next = wallets.map(function(r, i) {
     return [i === 0 ? "blocked" : blocked.has(String(r[0]).trim().toLowerCase()) ? "blocked: debt" : ""];

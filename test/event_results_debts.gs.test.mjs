@@ -31,8 +31,10 @@ const sheetOf = (v) => ({ getDataRange: () => ({ getDisplayValues: () => v.map((
 const written = {}, pendingWrites = [];
 const mk = (n) => (written[n] = { sh: { clearContents() {}, setFrozenRows() {}, getRange: () => ({ setNumberFormat() { return this; }, setValues: (x) => { written[n].v = x; } }) } }).sh;
 const results = { getSheetByName: (n) => (written[n] ? written[n].sh : null), insertSheet: mk };
+let maxCols = 8, inserted = 0;   // the real pending tab has 8 columns (A-H)
 const ledgerPending = () => { const v = books["1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM"].pending; return { getLastRow: () => v.length,
-  getRange: (r, c, n) => ({ getDisplayValues: () => v.slice(r - 1, r - 1 + n).map((x) => [String(x[c - 1] || "")]), setValues: (x) => { pendingWrites.push(x); x.forEach((y, i) => { v[r - 1 + i][c - 1] = y[0]; }); } }) }; };
+  getMaxColumns: () => maxCols, insertColumnsAfter: (after, k) => { inserted += k; maxCols += k; },
+  getRange: (r, c, n) => { if (c > maxCols) throw new Error("The coordinates of the range are outside the dimensions of the sheet."); return { getDisplayValues: () => v.slice(r - 1, r - 1 + n).map((x) => [String(x[c - 1] || "")]), setValues: (x) => { pendingWrites.push(x); x.forEach((y, i) => { v[r - 1 + i][c - 1] = y[0]; }); } }; } }; };
 const ctx = { console, JSON, Date, Math, Object, Array, String, Number, Set, Map, URL,
   SpreadsheetApp: { openById: (id) => ({ getSheets: () => [sheetOf((books[id] || {})._first || [[]])], getSheetByName: (t) => (id === "1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM" && t === "pending" ? ledgerPending() : books[id] && books[id][t] ? sheetOf(books[id][t]) : null) }), getActiveSpreadsheet: () => results },
   Utilities: { formatDate: (d) => new Date(d).toISOString() }, ScriptApp: {} };
@@ -51,6 +53,11 @@ assert.deepEqual([rowA[0], rowA[2], rowA[3], rowA[5], rowA[6], rowA[7], rowA[11]
 assert.deepEqual([rowB[2], rowB[7], rowB[9]], ["not seen yet", "5", ""]);
 const pend = books["1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM"].pending.map((r) => r[8] || "");
 assert.deepEqual(pend, ["blocked", "blocked: debt", ""], "only the blocked collector's pending rows are flagged");
+assert.equal(inserted, 1, "column I added once, because someone is blocked");
 // a second run with nothing changed writes nothing to the pending tab
 const before = pendingWrites.length; vm.runInContext("refreshResults();", ctx); assert.equal(pendingWrites.length, before);
+// nobody blocked and no column I: nothing added, no error
+maxCols = 8; inserted = 0; books["1vDH6lXF_xegq8pWzGdDgHJPwnmpmoDXZoMaWj967UtM"].pending.forEach((r) => { r.length = 8; });
+const ev2 = books["10hplc8h_AOXz_w9VOxVc9Fg_Tp97Gqg-tNi-dpCzbaQ"].events; ev2[2][2] = JSON.stringify({ ...debts, debts: [] });
+vm.runInContext("refreshResults();", ctx); assert.equal(inserted, 0);
 console.log("3v3nt results script with debts: all passed");

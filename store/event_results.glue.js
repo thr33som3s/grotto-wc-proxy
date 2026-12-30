@@ -94,6 +94,8 @@ function debtsTab_(debts, d, ss) {
 function pendingFlags_(blocked) {
   var sh = SpreadsheetApp.openById(LEDGER_ID).getSheetByName("pending"); if (!sh) return;
   var n = sh.getLastRow(); if (n < 1) return;
+  // the pending tab may have no column I yet: add it only when someone is blocked; with nobody blocked and no column, nothing to do
+  if (sh.getMaxColumns() < 9) { if (!blocked.size) return; sh.insertColumnsAfter(sh.getMaxColumns(), 9 - sh.getMaxColumns()); }
   var wallets = sh.getRange(1, 3, n, 1).getDisplayValues(), cur = sh.getRange(1, 9, n, 1).getDisplayValues();
   var next = wallets.map(function (r, i) { return [i === 0 ? "blocked" : blocked.has(String(r[0]).trim().toLowerCase()) ? "blocked: debt" : ""]; });
   if (next.some(function (r, i) { return r[0] !== cur[i][0]; })) sh.getRange(1, 9, n, 1).setValues(next);
