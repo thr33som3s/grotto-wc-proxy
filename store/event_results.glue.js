@@ -136,13 +136,14 @@ function eventTab_(cfg, d) {
     var items = moves(e.p), sent = {};
     items.forEach(function (it) { var k = it.key + ">" + it.dest; sent[k] = sent[k] || { sent: 0, txs: [] }; });
     transfers.forEach(function (t) { var k = t.key + ">" + byDest[t.to]; if (sent[k] && t.from === e.w) { sent[k].sent += t.amount; if (sent[k].txs.indexOf(t.tx) < 0) sent[k].txs.push(t.tx); } });
-    var c = confirmedClaims(cfg, e.p, sent);
+    var pc = hasPriorUse(cfg) ? personalize(cfg, new Set(e.p.priorUsed || [])) : cfg;   // night 7: this collector's own ratios
+    var c = confirmedClaims(pc, e.p, sent);
     var committed = items.reduce(function (a, it) { return a + it.qty; }, 0);
     var arrived = Object.keys(c.arrived).reduce(function (a, k) { return a + c.arrived[k]; }, 0);
     out.push([who(e.w), e.w, when_(e.at), c.claims, c.entries, c.pending, c.pendingEntries, committed, arrived]
       .concat(payOn ? [e.p.pay || 0, e.p.pay ? payTotal(cfg.pay.cost, e.p.pay) : "0"] : []));
     tot = [tot[0] + c.claims, tot[1] + c.entries, tot[2] + c.pending, tot[3] + c.pendingEntries, tot[4] + committed, tot[5] + arrived, tot[6] + (e.p.pay || 0)];
-    outcome(cfg, e.p).lines.forEach(function (l) {
+    outcome(pc, e.p).lines.forEach(function (l) {
       var dest = l.role === "burn" || l.role === "reset" ? "333burn" : l.role === "vault" ? "3vault" : null;
       var arr = dest ? l.keys.reduce(function (a, k) { return a + (c.arrived[k + ">" + dest] || 0); }, 0) : "";
       var txs = dest ? l.keys.map(function (k) { return (sent[k + ">" + dest] || { txs: [] }).txs.join(" "); }).filter(Boolean).join(" ") : "";

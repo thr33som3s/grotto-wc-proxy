@@ -17,6 +17,18 @@ var __spreadValues = (a, b) => {
   return a;
 };
 var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
+var __objRest = (source, exclude) => {
+  var target = {};
+  for (var prop in source)
+    if (__hasOwnProp.call(source, prop) && exclude.indexOf(prop) < 0)
+      target[prop] = source[prop];
+  if (source != null && __getOwnPropSymbols)
+    for (var prop of __getOwnPropSymbols(source)) {
+      if (exclude.indexOf(prop) < 0 && __propIsEnum.call(source, prop))
+        target[prop] = source[prop];
+    }
+  return target;
+};
 const IPFS_GATEWAY = "https://metadata.thr33som3s.com/ipfs/";
 const COLLECTIONS = [
   { key: "univ3rs3", label: "univ3rs3", chain: "ethereum", contract: "0xb20b9fb2657bc527cc8a5cb707071095113cab3b", sheet: "1qnlN5EHwSn71bjMFKCu9y71DUdNnkvcVda6AA2HPi-s" },
@@ -247,6 +259,12 @@ function cleanEvent(c, now = Date.now()) {
       else problems.push(`${rule.label || keys[0]}: choose the token(s) collectors hold for the holder ratio`);
     }
     if (role === "burn" && src.answer && typeof src.answer === "object") rule.answer = { n: whole(src.answer.n, 1, 1), m: whole(src.answer.m, 1, 0) };
+    if (role === "burn" && src.priorUse && typeof src.priorUse === "object" && ID_RE.test(String(src.priorUse.from || ""))) {
+      const r2 = (x) => ({ n: whole(x == null ? void 0 : x.n, 1, 1), m: whole(x == null ? void 0 : x.m, 1, 0) });
+      const extra = {};
+      for (const [w, ks] of Object.entries(src.priorUse.extra || {})) if (/^0x[0-9a-fA-F]{40}$/.test(w) && Array.isArray(ks)) extra[w.toLowerCase()] = ks.map(String).filter((k) => keys.includes(k));
+      rule.priorUse = { from: String(src.priorUse.from).toLowerCase(), used: r2(src.priorUse.used), other: r2(src.priorUse.other), none: r2(src.priorUse.none), extra };
+    }
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);
   }
@@ -326,6 +344,25 @@ const roleKeys = (cfg, role) => cfg.tokens.filter((t) => t.role === role).map((t
 const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t.key), ...(cfg.resets || []).flatMap((r) => r.keys), ...(cfg.rules || []).flatMap((r) => r.holder ? r.holder.keys : [])].map((k) => k.split(":")[0]))];
 const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 const hasHolderRules = (cfg) => (cfg.rules || []).some((r) => r.holder);
+const hasPriorUse = (cfg) => (cfg.rules || []).some((r) => r.priorUse);
+function personalize(cfg, prior) {
+  if (!hasPriorUse(cfg)) return cfg;
+  const rules = [];
+  for (const r of cfg.rules) {
+    if (!r.priorUse) {
+      rules.push(r);
+      continue;
+    }
+    const _a = r, { priorUse: pu } = _a, base = __objRest(_a, ["priorUse"]), mine = r.keys.filter((k) => prior.has(k)), rest = r.keys.filter((k) => !prior.has(k));
+    if (!mine.length) {
+      rules.push(__spreadProps(__spreadValues({}, base), { n: pu.none.n, m: pu.none.m, label: `any ${pu.none.n} inserts (you burned none on ${pu.from.replace(/-/g, " ")})` }));
+      continue;
+    }
+    rules.push(__spreadProps(__spreadValues({}, base), { keys: mine, n: pu.used.n, m: pu.used.m, label: `any ${pu.used.n} of the inserts you burned on ${pu.from.replace(/-/g, " ")}` }));
+    if (rest.length) rules.push(__spreadProps(__spreadValues({}, base), { keys: rest, n: pu.other.n, m: pu.other.m, label: `any ${pu.other.n} of the other inserts` }));
+  }
+  return __spreadProps(__spreadValues({}, cfg), { rules });
+}
 const answerCorrect = (cfg, text) => {
   const a = String(text || "").toLowerCase(), q = cfg.question;
   return !!(q && a && q.accept.some((w) => a.includes(w)) && (q.also || []).every((g) => g.some((w) => a.includes(w))));
@@ -363,6 +400,7 @@ function cleanPayload(b) {
   if (hh.length) out.holderHeld = Object.fromEntries(hh);
   if (typeof (b == null ? void 0 : b.answer) === "string" && b.answer.trim()) out.answer = b.answer.trim().slice(0, 300);
   if ((b == null ? void 0 : b.answerOk) === true) out.answerOk = true;
+  if (Array.isArray(b == null ? void 0 : b.priorUsed)) out.priorUsed = b.priorUsed.map(String).filter((k) => /^[a-z0-9]+:\d+$/.test(k)).slice(0, 1e3);
   return out;
 }
 function holderFor(h, H) {
@@ -1103,7 +1141,8 @@ function eventTab_(cfg, d) {
         if (sent[k].txs.indexOf(t.tx) < 0) sent[k].txs.push(t.tx);
       }
     });
-    var c = confirmedClaims(cfg, e.p, sent);
+    var pc = hasPriorUse(cfg) ? personalize(cfg, new Set(e.p.priorUsed || [])) : cfg;
+    var c = confirmedClaims(pc, e.p, sent);
     var committed = items.reduce(function(a, it) {
       return a + it.qty;
     }, 0);
@@ -1112,7 +1151,7 @@ function eventTab_(cfg, d) {
     }, 0);
     out.push([who(e.w), e.w, when_(e.at), c.claims, c.entries, c.pending, c.pendingEntries, committed, arrived].concat(payOn ? [e.p.pay || 0, e.p.pay ? payTotal(cfg.pay.cost, e.p.pay) : "0"] : []));
     tot = [tot[0] + c.claims, tot[1] + c.entries, tot[2] + c.pending, tot[3] + c.pendingEntries, tot[4] + committed, tot[5] + arrived, tot[6] + (e.p.pay || 0)];
-    outcome(cfg, e.p).lines.forEach(function(l) {
+    outcome(pc, e.p).lines.forEach(function(l) {
       var dest = l.role === "burn" || l.role === "reset" ? "333burn" : l.role === "vault" ? "3vault" : null;
       var arr = dest ? l.keys.reduce(function(a, k) {
         return a + (c.arrived[k + ">" + dest] || 0);
