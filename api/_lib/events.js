@@ -130,6 +130,15 @@ export function cleanEvent(c, now = Date.now()) {
     }
     // Answer ratio (thr33s, X-Mas night 5): collectors who answer the 3v3nt's question correctly burn at n → m instead.
     if (role === "burn" && src.answer && typeof src.answer === "object") rule.answer = { n: whole(src.answer.n, 1, 1), m: whole(src.answer.m, 1, 0) };
+    // Prior use (thr33s, X-Mas night 7): each collector's ratio depends on what THEY burned in an earlier night.
+    // used: the rule's inserts they burned there; other: the rest of the rule's inserts; none: everything, if they burned
+    // none of it there. extra: { wallet: [keys] } counted as burned there (thr33s's corrections).
+    if (role === "burn" && src.priorUse && typeof src.priorUse === "object" && ID_RE.test(String(src.priorUse.from || ""))) {
+      const r2 = (x) => ({ n: whole(x?.n, 1, 1), m: whole(x?.m, 1, 0) });
+      const extra = {};
+      for (const [w, ks] of Object.entries(src.priorUse.extra || {})) if (/^0x[0-9a-fA-F]{40}$/.test(w) && Array.isArray(ks)) extra[w.toLowerCase()] = ks.map(String).filter((k) => keys.includes(k));
+      rule.priorUse = { from: String(src.priorUse.from).toLowerCase(), used: r2(src.priorUse.used), other: r2(src.priorUse.other), none: r2(src.priorUse.none), extra };
+    }
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);
   }
@@ -205,6 +214,22 @@ export const eventCollections = (cfg) => [...new Set([...cfg.tokens.map((t) => t
 
 export const usesSnapshot = (cfg) => roleKeys(cfg, "hold").length > 0 && cfg.roles.hold.count === "snapshot";
 export const hasHolderRules = (cfg) => (cfg.rules || []).some((r) => r.holder);
+export const hasPriorUse = (cfg) => (cfg.rules || []).some((r) => r.priorUse);
+// One collector's version of a 3v3nt with prior-use rules: each such rule split into "the inserts you burned in <from>"
+// (used ratio) and "the other inserts" (other ratio), or the whole rule at the none ratio if they burned none of it.
+// prior: Set of keys this collector burned in <from> (plus thr33s's extras).
+export function personalize(cfg, prior) {
+  if (!hasPriorUse(cfg)) return cfg;
+  const rules = [];
+  for (const r of cfg.rules) {
+    if (!r.priorUse) { rules.push(r); continue; }
+    const { priorUse: pu, ...base } = r, mine = r.keys.filter((k) => prior.has(k)), rest = r.keys.filter((k) => !prior.has(k));
+    if (!mine.length) { rules.push({ ...base, n: pu.none.n, m: pu.none.m, label: `any ${pu.none.n} inserts (you burned none on ${pu.from.replace(/-/g, " ")})` }); continue; }
+    rules.push({ ...base, keys: mine, n: pu.used.n, m: pu.used.m, label: `any ${pu.used.n} of the inserts you burned on ${pu.from.replace(/-/g, " ")}` });
+    if (rest.length) rules.push({ ...base, keys: rest, n: pu.other.n, m: pu.other.m, label: `any ${pu.other.n} of the other inserts` });
+  }
+  return { ...cfg, rules };
+}
 export const answerCorrect = (cfg, text) => { const a = String(text || "").toLowerCase(), q = cfg.question;
   return !!(q && a && q.accept.some((w) => a.includes(w)) && (q.also || []).every((g) => g.some((w) => a.includes(w)))); };
 // The rule as it applies to this entry: a correct answer swaps in the answer ratio (as a holder ratio with no cap).
@@ -243,6 +268,7 @@ export function cleanPayload(b) {
   if (hh.length) out.holderHeld = Object.fromEntries(hh);
   if (typeof b?.answer === "string" && b.answer.trim()) out.answer = b.answer.trim().slice(0, 300);
   if (b?.answerOk === true) out.answerOk = true;   // the server's verdict; it always sets this itself on entry
+  if (Array.isArray(b?.priorUsed)) out.priorUsed = b.priorUsed.map(String).filter((k) => /^[a-z0-9]+:\d+$/.test(k)).slice(0, 1000);   // server-set
   return out;
 }
 

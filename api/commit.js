@@ -13,6 +13,7 @@ import { splitPending, DEST, excludedFor } from "./_lib/events.js";
 import { DESTINATIONS } from "./_lib/l3ction.js";
 import { judgeReady, judgeGuess } from "./_lib/judge.js";
 import { DEBTS_ID, DEBT_WALLETS, seenPhase, payPhase, cleanDebt, debtStatus, transfersLessDebts, settlementPlan, checkPicks, settleMessage } from "./_lib/debts.js";
+import { hasPriorUse, personalize } from "./_lib/events.js";
 import { cleanEvent, usesSnapshot, hasHolderRules, holderCounts, holderFor, answerCorrect, roleKeys, eventCollections, eventWindow, heldIn, heldCounts, ruleBuckets, ruleText, cleanPayload, checkEntry, entryClaims, moves, confirmedClaims, entryMessage, resetPlan, burnClaims, resetCap } from "./_lib/events.js";
 import { cors, body, walletFromReq, signerOf } from "./_lib/session.js";
 import { windowState, storedPhase, RACES, RACE_CODES, candidatePool, candidacyMessage, TEST_MODE, candidacyBurns,
@@ -326,8 +327,10 @@ async function events(req, res, phase, wallet, KEY) {
   }
   // phase === "event": the player side
   const id = String((req.method === "GET" ? req.query.id : body(req).id) || "");
-  const cfg = id === DEBTS_ID ? null : await loadEvent(id);
+  let cfg = id === DEBTS_ID ? null : await loadEvent(id);
   if (!cfg || (cfg.status !== "published" && !isArtist && !TEST_MODE)) return res.status(404).json({ error: "no such 3v3nt" });
+  // prior-use rules (night 7): this collector's own ratios, from what they burned in the earlier night
+  if (wallet && hasPriorUse(cfg)) cfg = await personalCfg(cfg, wallet);
   const win = eventWindow(cfg, Date.now(), TEST_MODE);
   const stored = storedPhase(`event:${cfg.id}`);
   // The riddle: ONE guess per wallet (thr33s, Dec 29). The first guess is stored under its own phase, atomically (the store
@@ -470,6 +473,7 @@ async function events(req, res, phase, wallet, KEY) {
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
   delete payload.answerOk;     // or whether an answer is right
+  delete payload.priorUsed; if (cfg.priorUsed) payload.priorUsed = cfg.priorUsed;   // or what they burned before
   if (cfg.question) {          // the one stored guess decides; an answer sent with the entry only counts as that guess if there's none yet
     let g; try { g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null); }
     catch (e) { console.error(e); return res.status(503).json({ error: "your riddle guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
@@ -716,4 +720,16 @@ async function debtsPhase(req, res, wallet, KEY) {
   const r = await saveDebts(st, wallet);
   if (r && r.ok === false) return res.status(409).json({ error: r.error || "couldn't save" });
   return res.status(200).json(await view());
+}
+
+// Prior-use rules (thr33s, X-Mas night 7): what this collector burned in the rule's earlier night (their committed
+// burns there, plus thr33s's extras), and their own version of the 3v3nt from it.
+async function personalCfg(cfg, wallet) {
+  const prior = new Set();
+  for (const r of cfg.rules.filter((x) => x.priorUse)) {
+    const c = (await store("get_commitment", { phase: storedPhase(`event:${r.priorUse.from}`), wallet })).commitment;
+    for (const it of c?.payload?.burn || []) prior.add(typeof it === "string" ? it : it.key);
+    for (const k of r.priorUse.extra[wallet] || []) prior.add(k);
+  }
+  return { ...personalize(cfg, prior), priorUsed: [...prior] };
 }

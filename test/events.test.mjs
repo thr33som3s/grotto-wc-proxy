@@ -810,3 +810,36 @@ test("debts: thr33s creates one (exact + any-of-a-group); told on opening; ONE s
   v = (await call("POST", {}, { phase: "debts", action: "update", id: v.debts[0].id, suspended: true }, ARTIST)).j; assert.equal(v.debts[0].state, "suspended");
   delete globalThis.__profiles;
 });
+
+test("prior use (night 7): ratios per collector from what they burned in an earlier night; extras; stored with the entry", async () => {
+  const ins = ["univ3rs3:51", "univ3rs3:52", "univ3rs3:53"];
+  const A = ethers.Wallet.createRandom(), Aw = A.address.toLowerCase(), N = ethers.Wallet.createRandom(), Nw = N.address.toLowerCase(), X = ethers.Wallet.createRandom(), Xw = X.address.toLowerCase();
+  const night = (id, opens, closes, extra = {}) => ({ id, name: id, status: "published", window: { opens, closes }, tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 1, m: 1, ...extra }] });
+  mock.timers.setTime(Date.parse("2026-12-01T09:00:00Z"));
+  assert.equal((await call("POST", {}, { phase: "build3r", config: night("pu-n1", "2026-12-01T10:00:00Z", "2026-12-01T12:00:00Z") }, ARTIST)).code, 200);
+  const n7 = night("pu-n7", "2026-12-01T16:00:00Z", "2026-12-02T16:00:00Z", { n: 20, m: 1, label: "any 20 inserts", priorUse: { from: "pu-n1", used: { n: 20, m: 1 }, other: { n: 40, m: 1 }, none: { n: 50, m: 1 }, extra: { [Xw]: ["univ3rs3:53"] } } });
+  const saved = await call("POST", {}, { phase: "build3r", config: n7 }, ARTIST); assert.equal(saved.code, 200, JSON.stringify(saved.j));
+  sheets.holdings = [...sheets.holdings, ...ins.flatMap((k) => [Aw, Nw, Xw].map((w) => ["univ3rs3", k.split(":")[1], w, "500"]))];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const enter = async (W, id, burn) => { const w = W.address.toLowerCase(); const prep = await call("POST", {}, { phase: "event", id, burn }, w); if (prep.code !== 200) return prep;
+    const r = await call("POST", {}, { phase: "event", id, burn, issuedAt: prep.j.issuedAt, signature: await W.signMessage(prep.j.message) }, w); r.prep = prep.j; return r; };
+  mock.timers.setTime(Date.parse("2026-12-01T11:00:00Z"));
+  assert.equal((await enter(A, "pu-n1", [{ key: ins[0], qty: 5 }])).code, 201);   // A burned #51 on night 1; N burned nothing; X entered paid (#53 added by thr33s)
+  mock.timers.setTime(Date.parse("2026-12-01T17:00:00Z"));
+  const ga = (await call("GET", { phase: "event", id: "pu-n7" }, null, Aw)).j;
+  assert.deepEqual(ga.rules.burn.map((r) => [r.label, r.keys, r.n]), [["any 20 of the inserts you burned on pu n1", [ins[0]], 20], ["any 40 of the other inserts", [ins[1], ins[2]], 40]]);
+  const gn = (await call("GET", { phase: "event", id: "pu-n7" }, null, Nw)).j;
+  assert.deepEqual(gn.rules.burn.map((r) => [r.label, r.keys.length, r.n]), [["any 50 inserts (you burned none on pu n1)", 3, 50]]);
+  const gx = (await call("GET", { phase: "event", id: "pu-n7" }, null, Xw)).j;
+  assert.deepEqual(gx.rules.burn.map((r) => [r.keys, r.n]), [[[ins[2]], 20], [[ins[0], ins[1]], 40]]);
+  // entries: A burns 20 of #51 (1 claim) + 40 of #52 (1 claim); 20 of #52 alone isn't enough
+  assert.match((await call("POST", {}, { phase: "event", id: "pu-n7", burn: [{ key: ins[1], qty: 20 }] }, Aw)).j.error, /multiples of 40/);
+  const ea = await enter(A, "pu-n7", [{ key: ins[0], qty: 20 }, { key: ins[1], qty: 40 }]);
+  assert.equal(ea.code, 201, JSON.stringify(ea.j)); assert.equal(ea.prep.claims, 2);
+  assert.deepEqual((await call("GET", { phase: "event", id: "pu-n7" }, null, Aw)).j.entry.payload.priorUsed, [ins[0]]);
+  const en = await enter(N, "pu-n7", [{ key: ins[0], qty: 50 }]); assert.equal(en.code, 201); assert.equal(en.prep.claims, 1);
+  assert.match((await call("POST", {}, { phase: "event", id: "pu-n7", burn: [{ key: ins[2], qty: 20 }], priorUsed: [ins[0], ins[1], ins[2]] }, Xw)).j.error ?? "", /^$|multiples/, "a client can't claim prior use");
+  const ex = await enter(X, "pu-n7", [{ key: ins[2], qty: 20 }]); assert.equal(ex.code, 201); assert.equal(ex.prep.claims, 1);
+  // signed-out view: the base rule
+  assert.deepEqual((await call("GET", { phase: "event", id: "pu-n7" })).j.rules.burn.map((r) => r.n), [20]);
+});
