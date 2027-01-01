@@ -843,3 +843,34 @@ test("prior use (night 7): ratios per collector from what they burned in an earl
   // signed-out view: the base rule
   assert.deepEqual((await call("GET", { phase: "event", id: "pu-n7" })).j.rules.burn.map((r) => r.n), [20]);
 });
+
+test("prior use (night 8): two earlier nights, minus what was used since; none ratio only with no entry at all (pay counts)", async () => {
+  const ins = ["univ3rs3:61", "univ3rs3:62", "univ3rs3:63", "univ3rs3:64"];
+  const mk = () => ethers.Wallet.createRandom();
+  const A = mk(), P = mk(), N = mk(), Aw = A.address.toLowerCase(), Pw = P.address.toLowerCase(), Nw = N.address.toLowerCase();
+  const night = (id, opens, closes, extra = {}) => ({ id, name: id, status: "published", window: { opens, closes }, tokens: ins.map((key) => ({ key, role: "burn" })), rules: [{ role: "burn", scope: "group", keys: ins, n: 1, m: 1, ...extra }], pay: { enabled: true, cost: "5", currency: "USD" } });
+  mock.timers.setTime(Date.parse("2026-12-10T00:00:00Z"));
+  for (const [id, o, c] of [["p8-n1", "2026-12-10T01:00:00Z", "2026-12-10T02:00:00Z"], ["p8-n2", "2026-12-10T03:00:00Z", "2026-12-10T04:00:00Z"], ["p8-n7", "2026-12-10T05:00:00Z", "2026-12-10T06:00:00Z"]])
+    assert.equal((await call("POST", {}, { phase: "build3r", config: night(id, o, c) }, ARTIST)).code, 200);
+  const n8 = night("p8-n8", "2026-12-10T08:00:00Z", "2026-12-11T08:00:00Z", { n: 15, m: 1, priorUse: { from: ["p8-n1", "p8-n2"], minus: ["p8-n7"], name: "night 001 or 002", used: { n: 15, m: 1 }, other: { n: 50, m: 1 }, none: { n: 75, m: 1 }, noneIf: "noEntry", extra: {} } });
+  assert.equal((await call("POST", {}, { phase: "build3r", config: n8 }, ARTIST)).code, 200);
+  sheets.holdings = [...sheets.holdings, ...ins.flatMap((k) => [Aw, Pw, Nw].map((w) => ["univ3rs3", k.split(":")[1], w, "500"]))];
+  (await import("../api/_lib/ledger.js")).resetLedgerMemo();
+  const enter = async (W, id, body) => { const w = W.address.toLowerCase(); const prep = await call("POST", {}, { phase: "event", id, ...body }, w); if (prep.code !== 200) return prep;
+    const r = await call("POST", {}, { phase: "event", id, ...body, issuedAt: prep.j.issuedAt, signature: await W.signMessage(prep.j.message) }, w); r.prep = prep.j; return r; };
+  mock.timers.setTime(Date.parse("2026-12-10T01:30:00Z")); assert.equal((await enter(A, "p8-n1", { burn: [{ key: ins[0], qty: 1 }] })).code, 201);
+  mock.timers.setTime(Date.parse("2026-12-10T03:30:00Z")); assert.equal((await enter(A, "p8-n2", { burn: [{ key: ins[1], qty: 1 }, { key: ins[2], qty: 1 }] })).code, 201);
+  assert.equal((await enter(P, "p8-n2", { pay: 2 })).code, 201);   // P only paid
+  mock.timers.setTime(Date.parse("2026-12-10T05:30:00Z")); assert.equal((await enter(A, "p8-n7", { burn: [{ key: ins[2], qty: 1 }] })).code, 201);   // #63 used since
+  mock.timers.setTime(Date.parse("2026-12-10T09:00:00Z"));
+  const rules = async (w) => (await call("GET", { phase: "event", id: "p8-n8" }, null, w)).j.rules.burn.map((r) => [r.label, r.keys, r.n]);
+  assert.deepEqual(await rules(Aw), [["any 15 of the inserts you burned on night 001 or 002 (not used since)", [ins[0], ins[1]], 15], ["any 50 of the other inserts", [ins[2], ins[3]], 50]]);
+  assert.deepEqual(await rules(Pw), [["any 50 of the inserts", ins, 50]], "paid only: 50, not 75");
+  assert.deepEqual(await rules(Nw), [["any 75 inserts (you didn't enter night 001 or 002)", ins, 75]]);
+  const ea = await enter(A, "p8-n8", { burn: [{ key: ins[0], qty: 15 }, { key: ins[2], qty: 50 }] });
+  assert.equal(ea.code, 201, JSON.stringify(ea.j)); assert.equal(ea.prep.claims, 2);
+  const pl = (await call("GET", { phase: "event", id: "p8-n8" }, null, Aw)).j.entry.payload;
+  assert.deepEqual([pl.priorUsed.sort(), pl.priorEntered], [[ins[0], ins[1]], true]);
+  assert.equal((await enter(N, "p8-n8", { burn: [{ key: ins[3], qty: 75 }] })).prep.claims, 1);
+  assert.equal((await call("GET", { phase: "event", id: "p8-n8" }, null, Nw)).j.entry.payload.priorEntered, false);
+});

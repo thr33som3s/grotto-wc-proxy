@@ -13,4 +13,10 @@ const r = vm.runInContext(`(function(){ var cfg = cleanEvent(raw, 0).config;
   var sa = { "bulk:23>333burn": { sent: 20 }, "bulk:24>333burn": { sent: 40 } }, sn = { "bulk:24>333burn": { sent: 50 } };
   return [hasPriorUse(cfg), confirmedClaims(personalize(cfg, new Set(a.priorUsed)), a, sa).claims, confirmedClaims(personalize(cfg, new Set([])), n, sn).claims, confirmedClaims(cfg, a, sa).claims]; })()`, ctx);
 assert.deepEqual(JSON.parse(JSON.stringify(r)), [true, 2, 1, 3], "own ratios: 20 + 40 → 2; none → 50 → 1 (the base 20:1 would give 3)");
+// night 8: a collector with no entry anywhere (priorEntered false) at the none ratio; an entered one with an empty set at "other"
+ctx.raw8 = { ...raw, rules: [{ ...raw.rules[0], n: 15, priorUse: { from: ["a-n1", "a-n2"], used: { n: 15, m: 1 }, other: { n: 50, m: 1 }, none: { n: 75, m: 1 }, noneIf: "noEntry", extra: {} } }] };
+const r8 = vm.runInContext(`(function(){ var cfg = cleanEvent(raw8, 0).config;
+  var p = { burn: [{ key: "bulk:24", qty: 150 }], hold: [], vault: [], cite: [], pay: 0 }, s = { "bulk:24>333burn": { sent: 150 } };
+  return [confirmedClaims(personalize(cfg, new Set([]), false), p, s).claims, confirmedClaims(personalize(cfg, new Set([]), true), p, s).claims]; })()`, ctx);
+assert.deepEqual(JSON.parse(JSON.stringify(r8)), [2, 3], "no entry: 150/75 = 2; entered (paid only): 150/50 = 3");
 console.log("3v3nt results script with prior use: all passed");

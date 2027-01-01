@@ -473,7 +473,8 @@ async function events(req, res, phase, wallet, KEY) {
   const payload = cleanPayload(b);
   delete payload.holderHeld;   // only the server says what a collector held
   delete payload.answerOk;     // or whether an answer is right
-  delete payload.priorUsed; if (cfg.priorUsed) payload.priorUsed = cfg.priorUsed;   // or what they burned before
+  delete payload.priorUsed; delete payload.priorEntered;   // or what they burned before
+  if (cfg.priorUsed) { payload.priorUsed = cfg.priorUsed; payload.priorEntered = cfg.priorEntered; }
   if (cfg.question) {          // the one stored guess decides; an answer sent with the entry only counts as that guess if there's none yet
     let g; try { g = (await riddleOf(wallet)) || (payload.answer ? await guessOnce(wallet, profile.username, payload.answer) : null); }
     catch (e) { console.error(e); return res.status(503).json({ error: "your riddle guess couldn't be checked just now, so it wasn't counted. try again in a moment." }); }
@@ -725,11 +726,12 @@ async function debtsPhase(req, res, wallet, KEY) {
 // Prior-use rules (thr33s, X-Mas night 7): what this collector burned in the rule's earlier night (their committed
 // burns there, plus thr33s's extras), and their own version of the 3v3nt from it.
 async function personalCfg(cfg, wallet) {
-  const prior = new Set();
+  const prior = new Set(); let entered = false;
+  const burnsIn = async (id) => { const c = (await store("get_commitment", { phase: storedPhase(`event:${id}`), wallet })).commitment; return c ? (c.payload?.burn || []).map((it) => (typeof it === "string" ? it : it.key)) : null; };
   for (const r of cfg.rules.filter((x) => x.priorUse)) {
-    const c = (await store("get_commitment", { phase: storedPhase(`event:${r.priorUse.from}`), wallet })).commitment;
-    for (const it of c?.payload?.burn || []) prior.add(typeof it === "string" ? it : it.key);
-    for (const k of r.priorUse.extra[wallet] || []) prior.add(k);
+    for (const id of Array.isArray(r.priorUse.from) ? r.priorUse.from : [r.priorUse.from]) { const b = await burnsIn(id); if (b) { entered = true; b.forEach((k) => prior.add(k)); } }
+    for (const k of r.priorUse.extra[wallet] || []) { prior.add(k); entered = true; }
+    for (const id of r.priorUse.minus || []) for (const k of (await burnsIn(id)) || []) prior.delete(k);   // used since: no longer discounted
   }
-  return { ...personalize(cfg, prior), priorUsed: [...prior] };
+  return { ...personalize(cfg, prior, entered), priorUsed: [...prior], priorEntered: entered };
 }

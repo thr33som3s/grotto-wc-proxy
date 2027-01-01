@@ -136,7 +136,7 @@ function eventTab_(cfg, d) {
     var items = moves(e.p), sent = {};
     items.forEach(function (it) { var k = it.key + ">" + it.dest; sent[k] = sent[k] || { sent: 0, txs: [] }; });
     transfers.forEach(function (t) { var k = t.key + ">" + byDest[t.to]; if (sent[k] && t.from === e.w) { sent[k].sent += t.amount; if (sent[k].txs.indexOf(t.tx) < 0) sent[k].txs.push(t.tx); } });
-    var pc = hasPriorUse(cfg) ? personalize(cfg, new Set(e.p.priorUsed || [])) : cfg;   // night 7: this collector's own ratios
+    var pc = hasPriorUse(cfg) ? personalize(cfg, new Set(e.p.priorUsed || []), e.p.priorEntered !== false) : cfg;   // night 7: this collector's own ratios
     var c = confirmedClaims(pc, e.p, sent);
     var committed = items.reduce(function (a, it) { return a + it.qty; }, 0);
     var arrived = Object.keys(c.arrived).reduce(function (a, k) { return a + c.arrived[k]; }, 0);

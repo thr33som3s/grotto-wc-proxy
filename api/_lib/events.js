@@ -133,11 +133,16 @@ export function cleanEvent(c, now = Date.now()) {
     // Prior use (thr33s, X-Mas night 7): each collector's ratio depends on what THEY burned in an earlier night.
     // used: the rule's inserts they burned there; other: the rest of the rule's inserts; none: everything, if they burned
     // none of it there. extra: { wallet: [keys] } counted as burned there (thr33s's corrections).
-    if (role === "burn" && src.priorUse && typeof src.priorUse === "object" && ID_RE.test(String(src.priorUse.from || ""))) {
+    // Night 8: from can be several nights; minus: nights whose burns drop out of the discount; noneIf "noEntry": the none
+    // ratio only for collectors with no entry (burn or pay) in any from-night ("noBurn", the default: none burned there).
+    const puFrom = src.priorUse && (Array.isArray(src.priorUse.from) ? src.priorUse.from : [src.priorUse.from]).map((x) => String(x || "").toLowerCase()).filter((x) => ID_RE.test(x));
+    if (role === "burn" && src.priorUse && typeof src.priorUse === "object" && puFrom.length) {
       const r2 = (x) => ({ n: whole(x?.n, 1, 1), m: whole(x?.m, 1, 0) });
       const extra = {};
       for (const [w, ks] of Object.entries(src.priorUse.extra || {})) if (/^0x[0-9a-fA-F]{40}$/.test(w) && Array.isArray(ks)) extra[w.toLowerCase()] = ks.map(String).filter((k) => keys.includes(k));
-      rule.priorUse = { from: String(src.priorUse.from).toLowerCase(), used: r2(src.priorUse.used), other: r2(src.priorUse.other), none: r2(src.priorUse.none), extra };
+      const minus = (Array.isArray(src.priorUse.minus) ? src.priorUse.minus : []).map((x) => String(x).toLowerCase()).filter((x) => ID_RE.test(x));
+      rule.priorUse = { from: puFrom.length === 1 ? puFrom[0] : puFrom, used: r2(src.priorUse.used), other: r2(src.priorUse.other), none: r2(src.priorUse.none), extra,
+        ...(minus.length ? { minus } : {}), ...(src.priorUse.noneIf === "noEntry" ? { noneIf: "noEntry" } : {}), ...(src.priorUse.name ? { name: String(src.priorUse.name).slice(0, 80) } : {}) };
     }
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);
@@ -218,15 +223,17 @@ export const hasPriorUse = (cfg) => (cfg.rules || []).some((r) => r.priorUse);
 // One collector's version of a 3v3nt with prior-use rules: each such rule split into "the inserts you burned in <from>"
 // (used ratio) and "the other inserts" (other ratio), or the whole rule at the none ratio if they burned none of it.
 // prior: Set of keys this collector burned in <from> (plus thr33s's extras).
-export function personalize(cfg, prior) {
+export function personalize(cfg, prior, entered = true) {
   if (!hasPriorUse(cfg)) return cfg;
   const rules = [];
   for (const r of cfg.rules) {
     if (!r.priorUse) { rules.push(r); continue; }
     const { priorUse: pu, ...base } = r, mine = r.keys.filter((k) => prior.has(k)), rest = r.keys.filter((k) => !prior.has(k));
-    if (!mine.length) { rules.push({ ...base, n: pu.none.n, m: pu.none.m, label: `any ${pu.none.n} inserts (you burned none on ${pu.from.replace(/-/g, " ")})` }); continue; }
-    rules.push({ ...base, keys: mine, n: pu.used.n, m: pu.used.m, label: `any ${pu.used.n} of the inserts you burned on ${pu.from.replace(/-/g, " ")}` });
-    if (rest.length) rules.push({ ...base, keys: rest, n: pu.other.n, m: pu.other.m, label: `any ${pu.other.n} of the other inserts` });
+    const where = pu.name || (Array.isArray(pu.from) ? pu.from : [pu.from]).map((x) => x.replace(/-/g, " ")).join(" or ");
+    const none = pu.noneIf === "noEntry" ? !entered : !mine.length;
+    if (none) { rules.push({ ...base, n: pu.none.n, m: pu.none.m, label: `any ${pu.none.n} inserts (${pu.noneIf === "noEntry" ? "you didn't enter" : "you burned none on"} ${where})` }); continue; }
+    if (mine.length) rules.push({ ...base, keys: mine, n: pu.used.n, m: pu.used.m, label: `any ${pu.used.n} of the inserts you burned on ${where}${pu.minus ? " (not used since)" : ""}` });
+    if (rest.length) rules.push({ ...base, keys: rest, n: pu.other.n, m: pu.other.m, label: `any ${pu.other.n} of the ${mine.length ? "other " : ""}inserts` });
   }
   return { ...cfg, rules };
 }
@@ -268,6 +275,7 @@ export function cleanPayload(b) {
   if (hh.length) out.holderHeld = Object.fromEntries(hh);
   if (typeof b?.answer === "string" && b.answer.trim()) out.answer = b.answer.trim().slice(0, 300);
   if (b?.answerOk === true) out.answerOk = true;   // the server's verdict; it always sets this itself on entry
+  if (typeof b?.priorEntered === "boolean") out.priorEntered = b.priorEntered;   // server-set
   if (Array.isArray(b?.priorUsed)) out.priorUsed = b.priorUsed.map(String).filter((k) => /^[a-z0-9]+:\d+$/.test(k)).slice(0, 1000);   // server-set
   return out;
 }
