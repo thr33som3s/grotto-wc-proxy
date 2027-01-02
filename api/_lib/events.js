@@ -142,7 +142,7 @@ export function cleanEvent(c, now = Date.now()) {
       for (const [w, ks] of Object.entries(src.priorUse.extra || {})) if (/^0x[0-9a-fA-F]{40}$/.test(w) && Array.isArray(ks)) extra[w.toLowerCase()] = ks.map(String).filter((k) => keys.includes(k));
       const minus = (Array.isArray(src.priorUse.minus) ? src.priorUse.minus : []).map((x) => String(x).toLowerCase()).filter((x) => ID_RE.test(x));
       rule.priorUse = { from: puFrom.length === 1 ? puFrom[0] : puFrom, used: r2(src.priorUse.used), other: r2(src.priorUse.other), none: r2(src.priorUse.none), extra,
-        ...(minus.length ? { minus } : {}), ...(src.priorUse.noneIf === "noEntry" ? { noneIf: "noEntry" } : {}), ...(src.priorUse.name ? { name: String(src.priorUse.name).slice(0, 80) } : {}) };
+        ...(minus.length ? { minus } : {}), ...(src.priorUse.noneIf === "noEntry" ? { noneIf: "noEntry" } : {}), ...(src.priorUse.count === true ? { count: true } : {}), ...(src.priorUse.name ? { name: String(src.priorUse.name).slice(0, 80) } : {}) };
     }
     keys.forEach((k) => ruled.add(k));
     out.rules.push(rule);

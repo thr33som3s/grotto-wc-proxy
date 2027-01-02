@@ -731,6 +731,14 @@ async function personalCfg(cfg, wallet) {
   for (const r of cfg.rules.filter((x) => x.priorUse)) {
     for (const id of Array.isArray(r.priorUse.from) ? r.priorUse.from : [r.priorUse.from]) { const b = await burnsIn(id); if (b) { entered = true; b.forEach((k) => prior.add(k)); } }
     for (const k of r.priorUse.extra[wallet] || []) { prior.add(k); entered = true; }
+    if (r.priorUse.count) {   // night 9 on (thr33s, Jan 1): count uses. Each "from" night a key was burned in (a reset reuse counts again) gives one, each "minus" night it was burned in takes one; open while any are left
+      const n = new Map(), add = (k, d) => n.set(k, (n.get(k) || 0) + d);
+      for (const id of Array.isArray(r.priorUse.from) ? r.priorUse.from : [r.priorUse.from]) for (const k of new Set((await burnsIn(id)) || [])) add(k, 1);
+      for (const k of new Set(r.priorUse.extra[wallet] || [])) add(k, 1);
+      for (const id of r.priorUse.minus || []) for (const k of new Set((await burnsIn(id)) || [])) add(k, -1);
+      for (const [k, v] of n) if (v <= 0) prior.delete(k);
+      continue;
+    }
     for (const id of r.priorUse.minus || []) for (const k of (await burnsIn(id)) || []) prior.delete(k);   // used since: no longer discounted
   }
   return { ...personalize(cfg, prior, entered), priorUsed: [...prior], priorEntered: entered };
